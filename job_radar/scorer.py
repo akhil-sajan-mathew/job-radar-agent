@@ -34,8 +34,11 @@ Score 0-100 how worthwhile it is for this candidate to apply:
 - for UAE roles, whether a non-local candidate appears eligible (visa/relocation wording).
 
 JSON keys: score (integer 0-100), reason (one short sentence), experience_required (e.g. "0-2 years" or
-"not stated"), fresher_friendly (boolean), visa_or_relocation ("sponsors" | "local candidates only" |
-"not stated"), missing_skills (list of short strings)."""
+"not stated"), fresher_friendly (boolean: false when the posting asks for more experience than a fresh
+graduate has), visa_or_relocation ("sponsors" | "local candidates only" | "not stated"), missing_skills
+(list of short strings), must_haves (list of {{"requirement": short string, "met": boolean}}: only the hard
+requirements the posting itself states as required, such as years of experience, a degree, a certification,
+a language or local residency; "met" is whether this candidate's resume satisfies it; empty list if none)."""
 
 
 def parse_score(text: str) -> Match:
@@ -106,5 +109,5 @@ class Scorer:
 
     def score(self, job: Job) -> Match | None:
         prompt = PROMPT.format(resume=self.resume, title=safe(job.title), company=safe(job.company),
-                               location=safe(job.location), description=safe(job.description[:3500]) or "(none)")
+                               location=safe(job.location), description=safe(job.description) or "(none)")
         return self.ask(prompt, parse_score, f"scoring {job.title!r}")

@@ -53,17 +53,34 @@ class JSearch:
             if used >= c.warn_at and self.db.get_meta("jsearch:warned") != month:
                 self.warn(f"⚠️ JSearch quota: {used}/200 requests used in {month} (stops at {c.monthly_limit}).")
                 self.db.set_meta("jsearch:warned", month)
-            jobs += [self._job(j) for j in data["data"]["jobs"]]  # v5: {"data": {"jobs": [...], "cursor": ...}}
+            for j in data["data"]["jobs"]:  # v5: {"data": {"jobs": [...], "cursor": ...}}
+                if url := self._link(j):
+                    jobs.append(self._job(j, url))
+                else:
+                    log.info("jsearch: skipped %r, no usable apply link", j.get("job_title"))
         self.db.set_meta("jsearch:last_run", now_iso())
         return jobs
 
-    def _job(self, j: dict):
+    def _link(self, j: dict) -> str:
+        """Best apply link: the company's own, then LinkedIn, then any other publisher not in
+        jsearch.blocked_publishers (paywalled or foreign-language aggregators), then Google's job page.
+        shortcut: apply_options/is_direct/job_publisher are read defensively, not yet checked against a live reply."""
+        blocked = [b.lower() for b in self.cfg.jsearch.blocked_publishers]
+        options = [(o.get("apply_link") or "", o) for o in j.get("apply_options") or [] if isinstance(o, dict)]
+        options.append((j.get("job_apply_link") or "", {"is_direct": j.get("job_apply_is_direct"),
+                                                        "publisher": j.get("job_publisher")}))
+        ok = [(url, o) for url, o in options if url and not any(
+            b in url.lower() or b in str(o.get("publisher") or "").lower() for b in blocked)]
+        ok.sort(key=lambda p: (not p[1].get("is_direct"), "linkedin." not in p[0].lower()))
+        return ok[0][0] if ok else j.get("job_google_link") or ""  # Google's page lists every place it's posted
+
+    def _job(self, j: dict, url: str):
         loc = ", ".join(p for p in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if p) or (
             j.get("job_location") or "")
         sal = j.get("job_min_salary")
         return make_job(
             self.name, j["job_id"], j["job_title"], j.get("employer_name") or "", loc,
-            j.get("job_apply_link") or j.get("job_google_link") or "", j.get("job_description"),
+            url, j.get("job_description"),
             parse_dt(j.get("job_posted_at_datetime_utc")),
             salary=f"{sal}-{j.get('job_max_salary')} {j.get('job_salary_currency') or ''}".strip() if sal else None,
             remote=j.get("job_is_remote"),

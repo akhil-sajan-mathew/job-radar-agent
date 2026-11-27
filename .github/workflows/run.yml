@@ -2,7 +2,8 @@ name: job-radar
 
 on:
   schedule:
-    - cron: "7 * * * *"   # hourly; JSearch gates itself to ~2 runs/day (config: min_hours_between_runs)
+    - cron: "17 */6 * * *"   # fallback only: the Cloudflare Worker starts a run every 2 hours (GitHub fires its own
+                             # schedule just 2-4 times a day). JSearch gates itself to ~2 runs/day.
   workflow_dispatch:
     inputs:
       command:   # set by the Cloudflare Worker relay (worker/worker.js); empty = a normal run

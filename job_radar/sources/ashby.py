@@ -1,5 +1,5 @@
 from ..models import make_job, parse_dt
-from .base import BoardSource
+from .base import BoardSource, board_name
 
 
 class Ashby(BoardSource):
@@ -11,7 +11,7 @@ class Ashby(BoardSource):
     def parse(self, token, data):
         return [
             make_job(
-                self.name, j["id"], j["title"], token, j.get("location") or "", j["jobUrl"],
+                self.name, j["id"], j["title"], board_name(token), j.get("location") or "", j["jobUrl"],
                 j.get("descriptionPlain") or j.get("descriptionHtml"),
                 parse_dt(j.get("publishedAt")), remote=j.get("isRemote"),
             )

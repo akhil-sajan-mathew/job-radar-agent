@@ -1,9 +1,12 @@
 import logging
+import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import quote_plus
 
 import httpx
 
+from .filter import DIRECT
 from .models import Job
 
 log = logging.getLogger(__name__)
@@ -26,7 +29,9 @@ def format_job(job: Job, now: datetime | None = None) -> str:
     m = job.match
     head = f"{FLAG[job.country]} {m.score}/100 · {job.title}" if m else f"{FLAG[job.country]} {job.title}"
     lines = [head, f"{job.company} · {job.location}", f"{ago(job.posted_at, now)} · via {job.source.capitalize()}"]
-    if m:
+    if m and job.title_only:  # the model can't vouch for anything
+        lines.append("📧 Title only: experience and requirements unchecked, open the posting first")
+    elif m:
         lines.append(f"{'✅ Fresher-friendly' if m.fresher_friendly else '⚠️ Not fresher-friendly'}"
                      f" · Experience: {m.experience_required} · Visa: {m.visa_or_relocation}")
         lines.append(f"Why: {m.reason}")
@@ -34,7 +39,14 @@ def format_job(job: Job, now: datetime | None = None) -> str:
             lines.append(f"Missing: {', '.join(m.missing_skills)}")
     if job.flags:
         lines.append("⚠️ Posting contains hidden or instruction-like text: treat its score with caution")
-    return NL.join(lines + [f"Apply: {job.url}", f"#{job.id[:6]}"])  # the ref for /cover and /why
+    lines.append(f"Apply: {job.url}")
+    if job.source not in DIRECT:  # aggregator or email link: other places it's posted, e.g. the company's own site.
+        # Google, not LinkedIn: LinkedIn's search fills the page with other companies' jobs when this one isn't there
+        title = re.sub(r"\s*-\s*R?\d{5,}$", "", job.title)  # requisition ids like "- R01574115"
+        company = re.sub(r"[\s,]*\b(private limited|pvt\.? ltd\.?|ltd\.?|limited|llc|inc\.?|fz-?llc|fzco|fze)$", "",
+                         job.company, flags=re.I)  # sites drop or abbreviate these
+        lines.append("Other listings: https://www.google.com/search?q=" + quote_plus(f'"{company}" "{title}"'))
+    return NL.join(lines + [f"#{job.id[:6]}"])  # the ref for /cover and /why
 
 
 def rank(jobs: list[Job]) -> list[Job]:

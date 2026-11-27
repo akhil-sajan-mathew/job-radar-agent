@@ -1,5 +1,5 @@
 from ..models import make_job, parse_dt
-from .base import BoardSource
+from .base import BoardSource, board_name
 
 
 class Greenhouse(BoardSource):
@@ -14,7 +14,7 @@ class Greenhouse(BoardSource):
     def parse(self, token, data):
         return [
             make_job(
-                self.name, str(j["id"]), j["title"], j.get("company_name") or token,
+                self.name, str(j["id"]), j["title"], j.get("company_name") or board_name(token),
                 (j.get("location") or {}).get("name", ""), j["absolute_url"], j.get("content"),
                 parse_dt(j.get("first_published") or j.get("updated_at")),
             )

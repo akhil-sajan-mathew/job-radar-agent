@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 
 import httpx
@@ -29,6 +30,11 @@ def get_json(client: httpx.Client, url: str, retry: bool = True, method: str = "
                 raise
             time.sleep(2)
     raise AssertionError("unreachable")
+
+
+def board_name(token: str) -> str:
+    """Token as a company name for boards whose API has none: 'brillio-2' -> 'Brillio'."""
+    return re.sub(r"-\d+$", "", token).replace("-", " ").title()
 
 
 class BoardSource:

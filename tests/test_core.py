@@ -22,6 +22,7 @@ def test_country(loc, want):
     ("0-2 years of experience", 0), ("1+ years experience", 1), ("minimum 3 years experience", 3),
     ("5-7 years of experience required", 5), ("2+ years experience preferred", None),
     ("founded 10 years ago", None), ("no requirement", None), ("0 to 2 years experience", 0),
+    ("ROLE REQUIREMENTS - 3+ years in IT systems engineering", 3), ("a legacy of 150+ years", None),
 ])
 def test_experience(text, want):
     assert min_years_required(text) == want
@@ -139,3 +140,98 @@ def test_fuzzy_dedupe_prefers_direct_link_and_skips_already_notified():
     assert {j.id for j in kept} == {direct.id, other_country.id, different.id} and dups == [agg]
     kept, dups = fuzzy_duplicates([agg], [("Acme Corp", "Graduate Software Engineer", "AE")])
     assert kept == [] and dups == [agg]
+
+
+def test_gate_drops_what_the_model_says_a_fresher_cannot_meet(cfg):
+    from job_radar.filter import gate
+    from job_radar.models import Match, MustHave
+    ok = Match(score=85, reason="fit")
+    assert gate(ok, cfg) is None
+    assert gate(ok.model_copy(update={"fresher_friendly": False}), cfg) == "model: not fresher-friendly"
+    assert gate(ok.model_copy(update={"experience_required": "3-5 years"}), cfg) == "model: requires 3+ years"
+    assert gate(ok.model_copy(update={"experience_required": "0-1 years"}), cfg) is None
+    assert gate(ok.model_copy(update={"experience_required": "2+ years preferred"}), cfg) is None
+    must = [MustHave(requirement="B.Tech", met=True), MustHave(requirement="AWS certification", met=False)]
+    assert gate(ok.model_copy(update={"must_haves": must}), cfg) == "unmet must-have: AWS certification"
+
+
+def test_title_only_jobs_are_capped_labelled_and_gated(cfg):
+    from collections import Counter
+
+    from job_radar.main import score_jobs
+    from job_radar.models import Match
+
+    class Fake:
+        model, daily_limit, tokens = "m", 500, 0
+
+        def __init__(self, matches):
+            self.matches = matches
+
+        def score(self, job):
+            return self.matches[job.title]
+
+        def used_today(self, model):
+            return 0
+
+    email = job(source="email:glassdoor", title="AWS Engineer (Fresher)",  # description = email subject
+                description="Hi, check out jobs applied by your peers")
+    full = job(source_id="2", title="Graduate Engineer")
+    gated = job(source_id="3", title="Cloud Engineer")
+    fake = Fake({email.title: Match(score=90, reason="fit"), full.title: Match(score=90, reason="fit"),
+                 gated.title: Match(score=95, reason="fit", fresher_friendly=False)})
+    stats = Counter()
+    keep, _ = score_jobs([email, full, gated], cfg, Db(":memory:"), fake, stats)
+    assert {j.title: j.match.score for j in keep} == {email.title: 70, full.title: 90} and stats["gated"] == 1
+    text = format_job(email)
+    assert "📧 Title only" in text and "Fresher-friendly" not in text
+    assert "google.com/search?q=%22Acme%22+%22AWS+Engineer+%28Fresher%29%22" in text and "linkedin" not in text
+
+
+def test_excluded_companies_and_fee_postings(cfg):
+    assert reject_reason(job(company="WEINTERN PVT LTD", title="AI/ML Intern"), cfg) == "excluded company"
+    assert reject_reason(job(description="Software engineer trainee. Registration fee of Rs. 5000"), cfg)
+    assert reject_reason(job(description="Paid internship for engineers, no fees"), cfg) is None
+
+
+def test_paid_course_internships_need_two_signals(cfg):
+    mill = ("ML Intern. Stipend: Performance-Based, up to 30,000/month. Internship completion certificate. "
+            "Letter of Recommendation based on performance.")  # TalentConnect, seen on LinkedIn
+    assert reject_reason(job(title="ML Intern", description=mill), cfg) == \
+        "looks like a paid course or certificate internship"
+    assert reject_reason(job(title="AI Intern", url="https://forms.gle/abc", description="Stipend up to 10,000"), cfg)
+    siemens = "AI intern, Python. Internship Support and Benefits: an internship completion certificate."
+    assert reject_reason(job(title="AI Intern", description=siemens), cfg) is None
+
+
+def test_other_listings_link_only_for_aggregator_links():
+    assert "Other listings" not in format_job(job(source="lever", company="Brillio", title="Engineer"))
+    text = format_job(job(source="jsearch", company="Brillio", title="Engineer, Cloud Engineering - R01574115"))
+    assert "q=%22Brillio%22+%22Engineer%2C+Cloud+Engineering%22\n" in text
+
+
+@pytest.mark.parametrize("a, b", [  # repeats seen in live alerts
+    (("3Wheels.Ai", "AI/LLM Associate Engineer"), ("3Wheels AI", "Associate AI/LLM Engineer")),
+    (("TGH Software Solutions", "Associate Software Developer"),
+     ("TGH Software Solutions", "Associate Software Developer (Fresher)")),
+    (("Greytrix", "Fresher - Opening For Software Engineer"),
+     ("Greytrix", "Fresher Opening For Software Engineer Navi Mumbai (India)")),
+    (("techolution", "Associate MERN Engineer- Remote Work"), ("Techolution", "Associate MERN Engineer")),
+    (("Infor Inc.", "Software Engineer, Associate"), ("Infor", "Software Engineer, Associate")),
+])
+def test_dedupe_catches_reposts(a, b):
+    from job_radar.filter import fuzzy_duplicates
+    kept, dups = fuzzy_duplicates([job(company=b[0], title=b[1])], [(a[0], a[1], "AE")])
+    assert dups and not kept
+
+
+@pytest.mark.parametrize("a, b", [  # different roles at one company that must both be sent
+    ("Intern Bachelors AI", "Intern Bachelors Software Eng"),
+    ("Intern Masters Data Science", "Intern Masters AI"),
+    ("AI UI Developer Intern", "AI Full-Stack Developer Intern"),
+    ("2027 Campus Hire_Engineer_SW", "2027 Campus Hire_Associate Engineer_SW"),
+    ("Software Engineer", "Software Engineer Intern"),
+])
+def test_dedupe_keeps_different_roles(a, b):
+    from job_radar.filter import fuzzy_duplicates
+    kept, dups = fuzzy_duplicates([job(title=b)], [("Acme", a, "AE")])
+    assert kept and not dups

@@ -7,7 +7,7 @@ from .commands import answer, fetch_commands
 from .config import Config, load_config
 from .cover import write_note
 from .db import Db, now_iso
-from .filter import fuzzy_duplicates, reject_reason
+from .filter import fuzzy_duplicates, gate, reject_reason
 from .notify import NL, Notifier, rank
 from .scorer import Scorer
 from .sources.adzuna import Adzuna
@@ -17,10 +17,12 @@ from .sources.email_alerts import EmailAlerts
 from .sources.emirates import Emirates
 from .sources.greenhouse import Greenhouse
 from .sources.ibm import IBM
+from .sources.jobspy import JobSpy
 from .sources.jsearch import JSearch
 from .sources.lever import Lever
 from .sources.page_watch import PageWatcher
 from .sources.smartrecruiters import SmartRecruiters
+from .sources.workable import Workable
 
 log = logging.getLogger("job_radar")
 HEALTH_WARN_STREAK = 3
@@ -33,7 +35,10 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
         Lever(cfg.companies.lever, client),
         Ashby(cfg.companies.ashby, client),
         SmartRecruiters(cfg.companies.smartrecruiters, client),
+        Workable(cfg.companies.workable, client),
     ]
+    if cfg.jobspy.enabled:
+        sources.append(JobSpy(cfg))
     if cfg.portals.emirates:
         sources.append(Emirates(client))
     if cfg.portals.ibm:
@@ -141,8 +146,13 @@ def score_jobs(jobs, cfg: Config, db: Db, scorer: Scorer, stats: Counter):
             else:
                 incomplete = True
             continue
+        if job.title_only:  # the score can't be trusted that far
+            m = m.model_copy(update={"score": min(m.score, cfg.scoring.title_only_max_score)})
         job.match = m
-        if m.score >= cfg.scoring.notify_threshold:
+        if why := gate(m, cfg):
+            db.save(job, "low_score", f"{m.score}: {why}")
+            stats["gated"] += 1
+        elif m.score >= cfg.scoring.notify_threshold:
             keep.append(job)
         else:
             db.save(job, "low_score", f"{m.score}: {m.reason}")

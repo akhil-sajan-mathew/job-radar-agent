@@ -2,7 +2,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .config import Config
-from .models import Job
+from .models import Job, Match
 
 # "3+ years", "5-7 years", "minimum 4 yrs", "0 to 2 years": capture the lower bound
 _YEARS = re.compile(r"(\d{1,2})\s*(?:\+|(?:-|–|to)\s*\d{1,2})?\s*(?:years?|yrs?)\b", re.I)
@@ -13,6 +13,51 @@ _PREFERRED = re.compile(r"\s*(?:of\s+\w+\s+)?(?:experience\s+)?(?:is\s+)?(?:pref
 _FRESHER = re.compile(
     r"\b(graduate|intern|internship|trainee|fresher|freshers|junior|jr|entry|associate|apprentice|campus)\b", re.I
 )
+# Training institutes posing as employers: the candidate pays them
+_FEE = re.compile(r"\b(registration|training|course|enrol?ment|joining|security|program(?:me)?)\s+(fee|fees|charges?)\b"
+                  r"|\bfee of\s*(rs\.?|inr|₹)", re.I)
+# Paid-course / certificate "internships" (often via recruitment fronts): each pattern is one signal, two reject
+_MILL = [re.compile(p, re.I) for p in (
+    r"forms\.gle/|docs\.google\.com/forms",
+    r"performance[- ]based[^.]{0,30}stipend|stipend[^.]{0,30}performance[- ]based|stipend:?\s*up\s*to",
+    r"completion certificate[\s\S]{0,300}letter of recommendation"
+    r"|letter of recommendation[\s\S]{0,300}completion certificate",
+    r"working professionals[^.]{0,80}career switchers",
+)]
+_SUFFIX = re.compile(r"\b(inc|llc|ltd|limited|pvt|private|corp|fzco|fze|fz-llc|llp)\b")
+# Words that pad a repost's title without changing the job ("(Fresher)", "Remote Work", "Navi Mumbai (India)")
+_NOISE = re.compile(r"\b(remote|work|from|home|wfh|fresher|freshers|opening|for|hiring|urgent|immediate|joiners?|jobs"
+                    r"|india|uae|dubai|bangalore|bengaluru|mumbai|navi|pune|hyderabad|chennai|kochi)\b")
+
+
+def company_key(name: str) -> str:
+    """'WEINTERN PVT LTD', 'We-intern' -> 'weintern'; '3Wheels.Ai', '3Wheels AI' -> '3wheelsai'."""
+    return re.sub(r"[^a-z0-9]", "", _SUFFIX.sub("", name.lower()))
+
+
+def _title_key(title: str) -> str:
+    t = re.sub(r"[^a-z0-9 ]", " ", title.lower().replace("start up", "startup"))
+    return re.sub(r"\s+", " ", _NOISE.sub(" ", t)).strip()
+
+
+def same_title(a: str, b: str) -> bool:
+    """Same words in any order, or the longer title is the shorter one (3+ words) with a tail added.
+    Tuned on live alerts: catches 'X' vs 'X (Fresher)', keeps 'Intern AI' and 'Intern Data Science' apart."""
+    from rapidfuzz import fuzz
+    short, long = sorted((_title_key(a), _title_key(b)), key=len)
+    return fuzz.token_sort_ratio(short, long) >= 90 or (len(short.split()) >= 3 and long.startswith(short + " "))
+
+
+def gate(m: Match, cfg: Config) -> str | None:
+    """Hard stops on the model's verdict, whatever the score: why the job is dropped, or None."""
+    if not m.fresher_friendly:
+        return "model: not fresher-friendly"
+    exp = m.experience_required.lower()
+    years = _YEARS.search(exp)
+    if years and "prefer" not in exp and int(years.group(1)) > cfg.profile.experience_max_years:
+        return f"model: requires {years.group(1)}+ years"
+    unmet = [h.requirement for h in m.must_haves if not h.met]
+    return f"unmet must-have: {', '.join(unmet)}" if unmet else None
 
 
 def min_years_required(text: str) -> int | None:
@@ -20,7 +65,8 @@ def min_years_required(text: str) -> int | None:
     mins = []
     for m in _YEARS.finditer(text):
         window = text[max(0, m.start() - 60): m.end() + 60].lower()
-        if "experience" not in window and "exp" not in window:
+        plus = "+" in m.group(0) and int(m.group(1)) <= 15  # "3+ years in IT systems": a requirement however worded
+        if not plus and "experience" not in window and "exp" not in window:
             continue  # "founded 10 years ago" etc.
         if _PREFERRED.match(text[m.end(): m.end() + 40]):
             continue
@@ -34,6 +80,12 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
     title = job.title.lower()
     if any(k.lower() in title for k in cfg.filters.exclude_keywords):
         return "exclude keyword in title"
+    if company_key(job.company) in {company_key(c) for c in cfg.filters.exclude_companies}:
+        return "excluded company"
+    if _FEE.search(job.description):
+        return "asks the candidate for a fee"
+    if sum(bool(p.search(f"{job.url} {job.description}")) for p in _MILL) >= 2:
+        return "looks like a paid course or certificate internship"
     if job.country == "OTHER":
         return "country not AE/IN"
     if job.posted_at and now - job.posted_at > timedelta(days=cfg.filters.max_job_age_days):
@@ -50,24 +102,20 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
     return None
 
 
-DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "emirates", "ibm"}  # company-owned links
-
-
-def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9 ]", "", text.lower()).strip()
+# company-owned links
+DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "emirates", "ibm"}
 
 
 def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]]) -> tuple[list[Job], list[Job]]:
-    """Split jobs into (kept, duplicates): same country, same normalized company, title similarity >= 90
+    """Split jobs into (kept, duplicates): same country, same company (see company_key) and same_title
     against a known (company, title, country) or an earlier kept job. Among duplicates within the batch the
     most direct link (company site / ATS over aggregator over email) wins."""
-    from rapidfuzz import fuzz
 
     def rank_of(j: Job) -> int:
         return 0 if j.source in DIRECT else 2 if j.source.startswith("email:") else 1
 
     def same(a: tuple[str, str, str], b: tuple[str, str, str]) -> bool:
-        return a[2] == b[2] and _norm(a[0]) == _norm(b[0]) and fuzz.ratio(_norm(a[1]), _norm(b[1])) >= 90
+        return a[2] == b[2] and company_key(a[0]) == company_key(b[0]) and same_title(a[1], b[1])
 
     kept: list[Job] = []
     dups: list[Job] = []

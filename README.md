@@ -1,107 +1,224 @@
 # Job Radar
 
-Finds new UAE (priority) and India jobs and sends them to Telegram. See [PLAN.md](PLAN.md). Phase 1: no Claude scoring, everything that passes the filter is sent.
+A personal job-alert agent for a fresh CS graduate. Every 2 hours it collects new jobs in the **UAE (first) and India**,
+throws out the ones a fresher can't get, scores the rest against a resume with Gemini, and sends the good ones to
+Telegram. It runs on GitHub Actions and free API tiers, so it costs nothing to run.
 
-## 1. Get the keys
+An alert looks like this:
 
-| Secret | Where |
-|---|---|
-| `TELEGRAM_BOT_TOKEN` | Telegram → chat with **@BotFather** → `/newbot` → copy the token |
-| `TELEGRAM_CHAT_ID` | Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id` |
-| `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | https://developer.adzuna.com (free). India only |
-| `RAPIDAPI_KEY` | https://rapidapi.com → subscribe to **JSearch** (free plan, 200 requests/month hard limit) |
-| `GEMINI_API_KEY` | https://aistudio.google.com → Get API key (free tier). Optional: enables scoring |
-| `IMAP_USER`, `IMAP_APP_PASSWORD` | A dedicated Gmail: enable 2-Step Verification, then https://myaccount.google.com/apppasswords → create an app password (16 chars). IMAP is on by default in Gmail |
+```
+🇦🇪 82/100 · Graduate Software Engineer
+Acme · Dubai
+Posted 3h ago · via Greenhouse
+✅ Fresher-friendly · Experience: 0-1 years · Visa: provided
+Why: Python and React match the stack; the role asks for a recent CS graduate.
+Missing: Kubernetes
+Apply: https://boards.greenhouse.io/acme/jobs/123
+#a1b2c3
+```
 
-ATS boards (Greenhouse, Lever, Ashby) need no key. Add company tokens in `config.yaml` under `companies`.
+## How it works
 
-## 2. Edit `config.yaml`
+```
+ sources ──► dedupe ──► rule filter ──► Gemini score ──► quality gate ──► Telegram
+ (APIs, alert emails)                   (0-100 vs resume)  (hard stops)   (+ cover note)
+```
 
-Replace the PLACEHOLDER roles, skills and cities. `jsearch.queries` holds at most 3 queries (UAE first).
+1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), the Emirates and IBM
+   career sites, the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
+   Job boards are never scraped.
+2. **Dedupe.** Exact matches by job id, plus reposts: the same company and title written differently
+   ("3Wheels.Ai" / "3Wheels AI", "(Fresher)", "Remote Work").
+3. **Rule filter.** Drops senior titles, other countries, old postings, postings asking for more years than you have,
+   blocked companies, and fake internships (paid courses, certificate mills, training fees).
+4. **Score.** Gemini rates each remaining job 0-100 against `resume.md` and lists the posting's hard requirements.
+5. **Gate.** Whatever the score, a job is dropped if the model says it isn't fresher-friendly, needs too many years, or
+   has a requirement the resume doesn't meet. Jobs from alert emails only have a title, so their score is capped at
+   70 and marked "Title only".
+6. **Send.** Telegram alerts, UAE first. Strong matches (80+) also get a fact-checked cover note.
 
-## 3. Run locally
+Everything is stored in SQLite, so a job is never sent or scored twice.
+
+## Quick start (local)
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env        # fill in the values; the tool reads .env automatically (it is gitignored)
-python -m job_radar.main --dry-run               # prints alerts, no Telegram, no job DB writes
-python -m job_radar.main --dry-run --source lever
-python -m job_radar.main --dry-run --source jsearch   # forces JSearch; SPENDS real quota
-python -m pytest && python -m ruff check .
+cp .env.example .env              # add at least TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (see "Keys")
+python -m job_radar.main --dry-run
 ```
 
-## 4. Deploy on GitHub Actions
+`--dry-run` prints the alerts instead of sending them and doesn't record jobs as seen. To try a single source, add
+`--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `jsearch`). JSearch uses real quota even in a dry run.
 
-1. Create a **private** repo and push this folder. `resume.md` and `.env` are gitignored. If the repo is public, store the resume as a secret instead (needed from Phase 2).
-2. Repo → Settings → Secrets and variables → Actions → add the secrets above, plus `RESUME_TEXT` (paste the whole of `resume.md`). Adzuna is paid now (leave it out).
-3. Actions tab → **job-radar** → *Run workflow* to test; afterwards it runs hourly (edit the cron in `.github/workflows/run.yml`).
+Then:
 
-**State:** `data/state.db` is force-pushed as a single commit to a `state` branch after each run (no history growth) and restored at the start of the next. Alternative `actions/cache` can be evicted; the branch can't. Workflow `concurrency` queues overlapping runs.
+1. Edit `config.yaml`: target roles, skills, cities and job boards.
+2. Write `resume.md` (gitignored), with no name, phone, email or links, because this text is sent to Gemini.
+3. Run the tests: `python -m pytest && python -m ruff check .`
 
-## Email alerts (Phase 1.5)
+## Keys
 
-Create job alerts on LinkedIn, Indeed UAE, Naukri, Glassdoor, Naukrigulf, Bayt and GulfTalent, all delivered to the dedicated Gmail. Each run reads the last 7 days (max 50 mails), read-only (`BODY.PEEK`, mailbox opened read-only; nothing is deleted, flagged or sent). Processed mails are remembered by Message-ID in the DB, and only after their jobs were delivered. If a mail's layout isn't recognised you still get one alert with the subject and first link.
+Only Telegram is required. Each of the others switches on one feature.
 
-Parsers for LinkedIn, Indeed, Naukri and Glassdoor are built and tested against real (anonymised) samples in `tests/fixtures/`. Naukrigulf, Bayt and GulfTalent are still guesses (fallback alert only) until you add samples as `tests/fixtures/<sender>.eml` (download from Gmail: ⋮ menu → Download message). Debug locally with `python -m job_radar.main --dry-run --source email`.
-
-## Company portals (Etihad, Emirates, IBM, TCS)
-
-None of these four use Workday, so no Workday source was built. What each uses:
-
-| Company | ATS | How it's covered |
+| Secret | What it enables | Where to get it |
 |---|---|---|
-| Etihad | SmartRecruiters (`EtihadAirways5`) | Public API, `companies.smartrecruiters` in `config.yaml`. The list has no job description, so the experience filter can't see it |
-| Emirates Group | Avature behind a custom site | The JSON feed the site's own search page uses (`portals.emirates`). No per-job link exists, so alerts link to the search page |
-| IBM | Custom (`careers.ibm.com`) | The undocumented search API behind ibm.com/careers (`portals.ibm`), UAE + India, **Entry Level and Internship only** (about 99% of IBM's roles there are tagged "Professional"; edit `LEVELS` in `job_radar/sources/ibm.py` to widen). May break without notice |
-| TCS | Custom (iBegin) | `tcs.com` answers 403 to non-browser clients, so the page watcher can't read it. It stays in `page_watch` and will trigger the "failed 3 runs" warning; for TCS use Naukri/LinkedIn alerts instead |
+| `TELEGRAM_BOT_TOKEN` | Alerts | Telegram → **@BotFather** → `/newbot` |
+| `TELEGRAM_CHAT_ID` | Alerts | Message your bot, open `https://api.telegram.org/bot<TOKEN>/getUpdates`, copy `message.chat.id` |
+| `GEMINI_API_KEY` | Scoring, cover notes, `/cv` | https://aistudio.google.com → Get API key (free). Without it, every job that passes the rule filter is sent |
+| `RAPIDAPI_KEY` | JSearch source | https://rapidapi.com → subscribe to **JSearch** (free, 200 requests/month) |
+| `IMAP_USER`, `IMAP_APP_PASSWORD` | Job-alert emails | A separate Gmail account → turn on 2-Step Verification → https://myaccount.google.com/apppasswords |
+| `RESUME_TEXT` | Scoring on GitHub Actions | The full text of `resume.md` |
+| `CV_NAME`, `CV_CONTACT` | The `/cv` PDF header | Your name, and one line like `+91 ... \| you@mail.com \| linkedin.com/in/you` |
+| `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Adzuna source (India) | https://developer.adzuna.com. Optional, off by default |
 
-The **page watcher** (`page_watch` in `config.yaml`) sends "Page changed: <name>" when a page's text changes (numbers are ignored, scripts stripped). The first run only records a baseline.
+Company job boards need no key.
 
-## Smart matching (Gemini scoring)
+## Deploy on GitHub Actions
 
-With `GEMINI_API_KEY` set (free key from https://aistudio.google.com → Get API key), every job that passes the filter is scored 0-100 against `resume.md` by `scoring.model` in `config.yaml`. Only scores ≥ `notify_threshold` (65) alert you, with the reason and missing skills; lower ones are saved as `low_score`. Without the key everything that passes the filter is sent, as before.
+1. Push this folder to a **private** GitHub repo. `.env`, `resume.md` and `data/` are gitignored.
+2. Go to Settings → Secrets and variables → Actions and add the secrets from "Keys".
+3. Open the Actions tab → **job-radar** → *Run workflow* to test it.
 
-- `resume.md` is the text sent to Google: it has no name, phone, email or links on purpose. On Gemini's free tier prompts may be used to improve Google products, so keep it that way. It is gitignored; for GitHub Actions add its full text as the secret `RESUME_TEXT`.
-- Cache: each job is scored once (table `scores`). Per run at most `max_jobs_scored_per_run` (60) are scored, UAE first; the rest wait for the next run. About 4.5 s pause between calls keeps within the free ~15 requests/minute.
-- If scoring fails twice: UAE jobs are sent anyway (marked unscored), India jobs retry next run.
-- The run log prints calls and tokens used. A dry run also scores, so it spends free quota.
-- Daily budget: every Gemini request is counted per model per day (`api_usage`). At `daily_limit` (500) no more requests are sent to that model; one Telegram warning at `warn_at` (450).
-- Posting guard (`job_radar/guard.py`): hidden HTML and invisible characters are removed from descriptions before the model sees them, and text aimed at an AI ("ignore previous instructions") is flagged in the alert.
+GitHub's own schedule (`.github/workflows/run.yml`, every 6 hours) is only a fallback, because GitHub delays and
+skips scheduled runs and in practice fires them 2-4 times a day. For a reliable run every 2 hours, set up the
+Cloudflare Worker below.
 
-## Telegram commands
+**State between runs:** after each run `data/state.db` is force-pushed as a single commit to a `state` branch, and
+restored at the start of the next run. Overlapping runs queue instead of running at the same time.
 
-Send these to the bot; each run reads them first (`getUpdates`, no server), so replies come with the next scheduled run, which can be a few hours. Only messages from `TELEGRAM_CHAT_ID` are answered, at most 10 per run.
+**Cost:** each run takes about 2-3 minutes. Every 2 hours that's about 720 minutes a month, inside the 2,000 free
+minutes a private repo gets.
 
-- `/cover #ref`: a cover note for that job (the `#ref` is the last line of each alert). Reuses a saved note.
-- `/cv #ref`: a one-page PDF CV tailored to that job, sent as a file. Gemini reorders and rewords `resume.md`; code checks that every skill, heading, name and number is in the resume (never the posting), a review call lists unsupported claims, one fix, and a CV that still has an unbacked claim is refused. 2-3 Gemini requests. The header comes from the secrets `CV_NAME` and `CV_CONTACT` (one line, e.g. `+91 ... | you@mail.com | linkedin.com/in/you`), so contact details never enter the repo.
-- `/why #ref`: the full score breakdown.
-- `/pause`, `/resume`: hold or restart alerts. Held jobs stay unsent and go out after `/resume` (if still within `max_job_age_days`).
-- `/status`: previous run time, Gemini use today, JSearch use this month, failing sources.
+## Telegram commands and the Cloudflare Worker
 
-Alerted postings are saved (table `postings`) so `/cover` works for jobs from earlier runs. Jobs alerted before this feature have no saved text, so their notes are written from the title only.
+Send commands to the bot:
 
-### Instant replies (optional Cloudflare relay)
+| Command | What it does |
+|---|---|
+| `/cover #ref` | A cover note for that job (`#ref` is the last line of each alert) |
+| `/cv #ref` | A one-page PDF CV tailored to that job |
+| `/why #ref` | The full score breakdown |
+| `/pause`, `/resume` | Hold alerts, then send what was held |
+| `/status` | Last run, Gemini and JSearch use, failing sources |
 
-`worker/worker.js` is a free Cloudflare Worker: Telegram sends each message to it (webhook), it checks Telegram's secret header and your chat id, starts the workflow with the command as input (`workflow_dispatch`), and acks "⏳ Got it". The run answers only that command (`python -m job_radar.main --command "/status"`, or `$JOB_RADAR_COMMAND`), skipping the job search: about a minute per reply, and about a minute of Actions time each.
+Without the Worker, commands are answered at the next run. `worker/worker.js` is a free Cloudflare Worker that
+answers them in about a minute, and also starts the job run every 2 hours:
 
-1. Fine-grained GitHub token: only this repo, permission **Actions: Read and write**, expiry about 1 year.
-2. Cloudflare: Workers & Pages → Create → Worker → paste `worker/worker.js` → Deploy. Secrets: `TELEGRAM_SECRET` (`TELEGRAM_WEBHOOK_SECRET` from `.env`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GITHUB_TOKEN`, `GITHUB_REPO` (`owner/job-radar`).
-3. `setWebhook` to the Worker URL with `secret_token`, then set `telegram.webhook: true` in `config.yaml` (Telegram refuses `getUpdates` while a webhook is set).
+1. **GitHub token:** create a fine-grained token for this repo only, with **Actions: Read and write**, valid for about
+   a year.
+2. **Worker:** in Cloudflare, go to Workers & Pages → Create → Worker, paste `worker/worker.js` and Deploy. Under
+   Settings → Variables and Secrets add `TELEGRAM_SECRET` (any random string), `TELEGRAM_BOT_TOKEN`,
+   `TELEGRAM_CHAT_ID`, `GITHUB_TOKEN` and `GITHUB_REPO` (`owner/repo`).
+3. **Webhook:** point Telegram at the Worker:
+   `https://api.telegram.org/bot<TOKEN>/setWebhook?url=<WORKER_URL>&secret_token=<TELEGRAM_SECRET>`.
+   Then set `telegram.webhook: true` in `config.yaml`.
+4. **Schedule:** go to Worker → Settings → Triggers → Cron Triggers and add `0 */2 * * *` (every 2 hours, UTC).
 
-Undo: `deleteWebhook` and set `telegram.webhook: false`; polling takes over again. A command sent while another run is already queued can be dropped by GitHub (one pending run per concurrency group): resend if no reply in ~5 minutes. When the GitHub token expires the Worker replies "GitHub answered 401".
+The Worker answers only your chat id and checks Telegram's secret header. If GitHub refuses a run, for example
+because the token expired, it tells you on Telegram. To undo, call `deleteWebhook` and set `telegram.webhook: false`.
+
+## Configuration (`config.yaml`)
+
+| Section | What to set |
+|---|---|
+| `profile` | Target roles, skills, `experience_max_years` (default 1) |
+| `locations` | UAE and India cities; UAE has priority 1 |
+| `filters` | Title keywords to include and exclude, `exclude_companies`, `max_job_age_days` |
+| `scoring` | Gemini model, `notify_threshold` (65), `title_only_max_score` (70), daily request budget |
+| `cover` | When cover notes are written (`min_score` 80, `max_per_run` 3) |
+| `companies` | Job board names per platform, e.g. `greenhouse: [celonis, agoda]` |
+| `portals` | Emirates and IBM career sites on or off |
+| `jsearch` | Up to 3 queries, blocked publishers, monthly budget |
+| `page_watch` | Career pages to watch for any change |
+| `jobspy` | Optional scraper, off (see "Deliberately left out") |
+
+To find a company's board name, open its careers page: `boards.greenhouse.io/<name>`, `jobs.lever.co/<name>`,
+`jobs.ashbyhq.com/<name>`, `apply.workable.com/<name>`. The boards in `config.yaml` were picked from
+[job-board-aggregator](https://github.com/Riley-Dorrington/job-board-aggregator)'s public data because they post
+UAE/India tech or entry-level jobs. Each board is one request per run.
+
+## Sources
+
+| Source | Gives | Notes |
+|---|---|---|
+| Greenhouse, Lever, Ashby, Workable | Full description, direct link | Best quality: the posting comes straight from the company |
+| SmartRecruiters (Etihad) | Direct link, no description | Experience can't be checked before scoring |
+| Emirates Group | Title and location | The site's own search feed. It has no per-job links, so alerts link to the search page |
+| IBM | Entry-level and internship roles in UAE and India | An undocumented API: it may break |
+| JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
+| Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
+| Page watcher | "Page changed" alerts | For career pages with no API |
+
+The email parsers for LinkedIn, Indeed, Naukri and Glassdoor are tested against real, anonymised emails in
+`tests/fixtures/`. For Naukrigulf, Bayt and GulfTalent the layout is a guess, so you get one alert per email (subject
+and first link) until a sample is added.
+
+## Quality checks
+
+These come from problems found in real alerts:
+
+- **Experience:** "3+ years", "4-6 years" and similar wording is caught before scoring. The model then checks again,
+  with the full posting.
+- **Must-haves:** the model lists hard requirements (years, degree, certification, language, residency). One unmet
+  requirement drops the job.
+- **Fake internships:** a posting is dropped when it shows two or more of these signs: a Google Form apply link, a
+  "performance-based stipend up to ...", a completion certificate plus a letter of recommendation, or "working
+  professionals and career switchers can apply". Training fees and `exclude_companies` are dropped as well.
+- **Title-only jobs:** alert-email jobs are capped at 70 and labelled, so you know to read the posting first.
+- **Links:** company-board alerts link straight to the posting. Email and aggregator alerts also get "Other
+  listings", a Google search for the exact company and title.
+- **Prompt injection:** hidden HTML and invisible characters are removed from postings before the model sees them,
+  and text aimed at an AI ("ignore previous instructions") is flagged in the alert.
+
+## Cover notes and tailored CVs
+
+For jobs scoring 80+, Gemini drafts a short cover note from `resume.md` and the posting. Code then checks that every
+name and number in it appears in the resume or the posting, a second call reviews it as a hiring manager would, it
+gets one revision, and a note that still has an unsupported claim is not sent. `/cv #ref` works the same way: it
+reorders and rewords the resume for that job, and refuses to add anything the resume doesn't support.
+
+Read every note before using it. The checks stop invented facts, not bland writing.
+
+## Limits and free tiers
+
+| Service | Limit | How Job Radar stays inside it |
+|---|---|---|
+| Gemini (free tier) | About 500 requests a day and 15 a minute per model | Counts every request, pauses 4.5 s between calls, stops at the limit and warns at 450. Scores each job once |
+| JSearch (free) | 200 requests a month | Stops at 180 and warns at 150. Runs at most every 10 hours, with 3 queries |
+| GitHub Actions | 2,000 minutes a month (private repo) | About 720 minutes at one run every 2 hours |
+
+If Gemini fails, UAE jobs are sent unscored rather than missed, and India jobs are retried next run. On the free tier
+Google may use prompts to improve its products, which is why `resume.md` has no personal details.
+
+## Deliberately left out
+
+- **Workday:** most Workday career sites block non-browser clients through Cloudflare (HTTP 429). Getting past that
+  would mean disguising the tool as a browser, so those companies are covered through their LinkedIn alerts instead.
+- **JobSpy** (LinkedIn, Indeed, Glassdoor, Naukri, Bayt): built in but off, because it scrapes those sites against
+  their terms and is often blocked from GitHub's servers. To try it locally: `pip install python-jobspy`, set
+  `jobspy.enabled: true`, then run `--dry-run --source jobspy`.
+- **Auto-apply** (as in AIHawk): Job Radar stops at find, score and draft. You read the job and click Submit.
 
 ## Measuring the scorer
 
-1. `python -m job_radar.eval sample` saves ~40 live postings that pass your filters (JSearch excluded, age ignored) to `eval/labels.csv`.
-2. Open it (Excel is fine) and fill the `label` column with `apply` or `skip` for each job, judged as if it were an alert.
-3. `python -m job_radar.eval run` scores the labelled jobs (about 40 Gemini requests, cached in `eval/scores.json` so re-running is free; `--rescore` after a prompt or model change) and prints, per threshold: the share of your `apply` jobs that would alert (catch rate), the share of alerts you'd skip (noise), the best threshold, and the jobs where you and the model disagree most.
+1. `python -m job_radar.eval sample` saves about 40 live postings to `eval/labels.csv`.
+2. Mark each one `apply` or `skip`.
+3. `python -m job_radar.eval run` scores them and prints, for each threshold, how many of your `apply` jobs would
+   alert and how many alerts you'd skip. It also prints the jobs where you and the model disagree most.
 
-`eval/` is gitignored. Most samples come from alert emails, which have no description, so they are scored on the title only, like in real runs.
+## Project layout
 
-## Cover notes
-
-For jobs scoring ≥ `cover.min_score` (80), at most `cover.max_per_run` (3) per run, a short cover note follows the alert. The model drafts it from `resume.md` and the posting; code checks that every name and number in it appears in the resume, posting or research; a second call reviews it as the hiring manager; one revision; and a note that still has an unbacked fact is not sent. Up to 4 requests per note, and notes stop at `cover.budget` (400) requests a day so scoring keeps the rest. `cover.research` adds one Google-Search-grounded "why this company" call, but it needs a paid key (free tier answers 429). Read each note before using it: the check stops invented facts, not bland writing.
-
-## JSearch quota
-
-Free plan = 200 requests/month. Every request is counted in SQLite (`api_usage`). The tool stops calling at 180/month and sends one Telegram warning at 150. JSearch runs only when `min_hours_between_runs` (10) have passed since its last run, so about twice a day even though the workflow is hourly, with ≤3 queries per run, `date_posted=3days`.
+```
+job_radar/
+  main.py         the pipeline: fetch, filter, score, notify, save
+  filter.py       rule filter, quality gate, repost detection
+  scorer.py       Gemini scoring prompt and daily budget
+  notify.py       Telegram alert format and sending
+  commands.py     /cover /cv /why /pause /resume /status
+  cover.py, cv.py cover notes and tailored PDF CVs, with fact checks
+  guard.py        removes hidden text and flags prompt injection in postings
+  db.py           SQLite: seen jobs, scores, API usage
+  sources/        one file per source
+worker/worker.js  Cloudflare Worker: instant commands and the 2-hour schedule
+tests/            pytest, with recorded API responses and real (anonymised) emails
+```

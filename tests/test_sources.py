@@ -6,6 +6,7 @@ from job_radar.main import run
 from job_radar.notify import Notifier
 from job_radar.sources.adzuna import Adzuna
 from job_radar.sources.ashby import Ashby
+from job_radar.sources.base import board_name
 from job_radar.sources.greenhouse import Greenhouse
 from job_radar.sources.jsearch import URL, JSearch
 from job_radar.sources.lever import Lever
@@ -23,7 +24,9 @@ def test_greenhouse_lever_ashby_parse():
         "content": "&lt;p&gt;Hello&lt;/p&gt;", "first_published": NOW, "company_name": "Acme"}]})
     respx.get("https://api.lever.co/v0/postings/acme").respond(json=[{
         "id": "l1", "text": "Dev", "categories": {"location": "Pune"}, "hostedUrl": "http://l",
-        "descriptionPlain": "Hi", "createdAt": 1760000000000}])
+        "descriptionPlain": "Hi", "createdAt": 1760000000000,
+        "lists": [{"text": "Job requirements", "content": "<li>Experience Range: 4-6 years</li>"}],
+        "additionalPlain": "Location: Pune"}])
     respx.get("https://api.ashbyhq.com/posting-api/job-board/acme").respond(json={"jobs": [
         {"id": "a1", "title": "Dev", "location": "Abu Dhabi", "jobUrl": "http://a", "isRemote": False,
          "publishedAt": NOW, "descriptionPlain": "x"},
@@ -32,7 +35,9 @@ def test_greenhouse_lever_ashby_parse():
     g, lv, a = Greenhouse(["acme"], c).fetch(), Lever(["acme"], c).fetch(), Ashby(["acme"], c).fetch()
     assert (g[0].country, g[0].description, g[0].company) == ("AE", "Hello", "Acme")
     assert (lv[0].country, lv[0].posted_at.year) == ("IN", 2025)
+    assert lv[0].description == "Hi Job requirements: Experience Range: 4-6 years Location: Pune"
     assert len(a) == 1 and a[0].country == "AE"
+    assert board_name("brillio-2") == "Brillio" and board_name("harmattan-ai") == "Harmattan Ai"
 
 
 @respx.mock
@@ -111,3 +116,49 @@ def test_failed_send_is_retried_next_run(cfg):
     assert run(cfg, {"RAPIDAPI_KEY": "k"}, db, n, client, only="jsearch")["notified"] == 0
     tg.respond(json={"ok": True})
     assert run(cfg, {"RAPIDAPI_KEY": "k"}, db, n, client, only="jsearch")["notified"] == 1
+
+
+def test_jsearch_prefers_direct_then_linkedin_and_skips_blocked_publishers(cfg):
+    js = JSearch(cfg, "k", httpx.Client(), Db(":memory:"), print)
+    base = {"job_apply_link": "https://www.jobleads.com/ae/job/x", "job_publisher": "JobLeads",
+            "job_google_link": "https://www.google.com/search?q=x"}
+    opt = lambda url, direct=False: {"publisher": "p", "apply_link": url, "is_direct": direct}  # noqa: E731
+    assert js._link(base) == "https://www.google.com/search?q=x"  # only a blocked one: Google's page
+    li, own = "https://www.linkedin.com/jobs/view/1", "https://acme.com/careers/1"
+    assert js._link({**base, "apply_options": [opt("https://ae.talent.com/x"), opt(li), opt(own, True)]}) == own
+    assert js._link({**base, "apply_options": [opt("https://bayt.com/x"), opt(li)]}) == li
+    assert js._link({"job_apply_link": "https://trabajo.org/x"}) == ""
+
+
+@respx.mock
+def test_workable_widget():
+    from job_radar.sources.workable import Workable
+    respx.get("https://apply.workable.com/api/v1/widget/accounts/acme").respond(json={"name": "Acme", "jobs": [{
+        "title": "AI Engineer", "shortcode": "AB1", "url": "https://apply.workable.com/j/AB1", "city": "Dubai",
+        "country": "United Arab Emirates", "published_on": "2026-11-07", "description": "<p>LLMs</p>"}]})
+    [j] = Workable(["acme"], httpx.Client()).fetch()
+    assert (j.company, j.country, j.description, j.url) == ("Acme", "AE", "LLMs", "https://apply.workable.com/j/AB1")
+
+
+def test_jobspy_is_optional_and_maps_rows(cfg, monkeypatch):
+    import sys
+    import types
+
+    from job_radar.config import JobSpySearch
+    from job_radar.sources.jobspy import JobSpy
+    cfg = cfg.model_copy(deep=True)
+    cfg.jobspy.searches = [JobSpySearch(term="graduate engineer", location="Dubai")]
+    monkeypatch.setitem(sys.modules, "jobspy", None)  # not installed: warns, no crash
+    src = JobSpy(cfg)
+    assert src.fetch() == [] and src.errors == 1
+
+    class Frame:
+        def to_dict(self, orient):
+            return [{"site": "linkedin", "id": "li-1", "title": "Graduate Engineer", "company": "Acme",
+                     "location": "Dubai, UAE", "job_url": "https://linkedin.com/jobs/view/1",
+                     "job_url_direct": float("nan"), "description": "Python", "date_posted": __import__(
+                         "datetime").date(2026, 11, 25), "is_remote": False}]
+    monkeypatch.setitem(sys.modules, "jobspy", types.SimpleNamespace(scrape_jobs=lambda **kw: Frame()))
+    [j] = JobSpy(cfg).fetch()
+    assert (j.source, j.url, j.country, j.posted_at.day) == ("jobspy:linkedin", "https://linkedin.com/jobs/view/1",
+                                                             "AE", 25)

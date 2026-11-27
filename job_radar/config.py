@@ -24,6 +24,7 @@ class Locations(BaseModel):
 class Filters(BaseModel):
     include_keywords: list[str]
     exclude_keywords: list[str]
+    exclude_companies: list[str] = []  # matched ignoring case, spaces, punctuation and Inc/Ltd/Pvt
     max_job_age_days: int = 7
     email_requires_fresher_title: bool = True
 
@@ -32,6 +33,7 @@ class Scoring(BaseModel):
     model: str = "gemini-3.1-flash-lite"  # Google AI Studio free tier; any generateContent model name works
     fallback_model: str = "gemini-3.5-flash-lite"  # tried when the main model is overloaded
     notify_threshold: int = 65
+    title_only_max_score: int = 70  # jobs from alert emails were scored on their title alone
     max_jobs_scored_per_run: int = 60
     daily_limit: int = 500  # free-tier requests/day per model (AI Studio > Rate Limit)
     warn_at: int = 450
@@ -54,6 +56,24 @@ class Companies(BaseModel):
     lever: list[str] = []
     ashby: list[str] = []
     smartrecruiters: list[str] = []
+    workable: list[str] = []
+
+
+class JobSpySearch(BaseModel):
+    term: str
+    location: str
+    country_indeed: str = "india"  # Indeed/Glassdoor country, e.g. "united arab emirates"
+
+
+class JobSpy(BaseModel):
+    """Off by default: scrapes the boards' own back ends, against their terms, often blocked from cloud IPs."""
+
+    enabled: bool = False
+    sites: list[str] = ["linkedin", "indeed", "glassdoor", "naukri", "bayt"]
+    searches: list[JobSpySearch] = []
+    results_wanted: int = 20
+    hours_old: int = 72
+    fetch_description: bool = True  # one more page per job on boards whose search results have none
 
 
 class Portals(BaseModel):
@@ -76,6 +96,7 @@ class JSearch(BaseModel):
     queries: list[JSearchQuery] = Field(max_length=3)
     date_posted: str = "3days"
     job_requirements: str = ""  # JSearch filter, e.g. "no_experience,under_3_years_experience"
+    blocked_publishers: list[str] = []  # skip apply links whose host or publisher contains one of these
     min_hours_between_runs: int = 10
     monthly_limit: int = 180
     warn_at: int = 150
@@ -89,6 +110,7 @@ class Config(BaseModel):
     cover: Cover = Cover()
     telegram: Telegram = Telegram()
     companies: Companies = Companies()
+    jobspy: JobSpy = JobSpy()
     jsearch: JSearch
     portals: Portals = Portals()
     page_watch: list[PageWatch] = []

@@ -45,6 +45,11 @@ def parse_dt(value: str | int | float | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+class MustHave(BaseModel):
+    requirement: str
+    met: bool
+
+
 class Match(BaseModel):
     """The scoring model's verdict on one job."""
 
@@ -54,6 +59,7 @@ class Match(BaseModel):
     fresher_friendly: bool = True
     visa_or_relocation: str = "not stated"
     missing_skills: list[str] = []
+    must_haves: list[MustHave] = []  # hard requirements the posting states; empty in scores cached before this
 
 
 class Job(BaseModel):
@@ -71,6 +77,11 @@ class Job(BaseModel):
     remote: bool | None = None
     match: Match | None = None  # set by the scorer
     flags: list[str] = []  # posting-guard findings, shown in the alert
+
+    @property
+    def title_only(self) -> bool:
+        """Alert emails: the description is the email subject, so the model only had the title to go on."""
+        return self.source.startswith("email:")
 
 
 def make_job(

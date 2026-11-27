@@ -16,6 +16,7 @@ locations:
 filters:
   include_keywords: ["engineer", "developer", "graduate", "trainee", "associate", "junior", "fresher", "intern", "internship"]
   exclude_keywords: ["senior", "sr.", "lead", "principal", "staff", "manager", "architect", "head of"]
+  exclude_companies: ["We-intern"]     # training institutes that charge candidates; case, spaces, Pvt/Ltd ignored
   max_job_age_days: 3
   email_requires_fresher_title: true   # alert emails have no description, so require graduate/intern/junior/etc. in the title
 
@@ -23,6 +24,7 @@ scoring:                         # Gemini via GEMINI_API_KEY; without the key ev
   model: "gemini-3.1-flash-lite"
   fallback_model: "gemini-3.5-flash-lite"   # used when the main one answers 503 "high demand" (2.5 is retired)
   notify_threshold: 65
+  title_only_max_score: 70       # alert-email jobs are scored on the title alone, so their score is capped
   max_jobs_scored_per_run: 60
   daily_limit: 500               # free-tier requests/day per model; at the limit jobs count as "score failed"
   warn_at: 450                   # one Telegram warning per day per model at this count
@@ -38,10 +40,27 @@ telegram:
   webhook: true                  # Cloudflare relay connected 2026-10-25; false + deleteWebhook to go back to polling
 
 companies:                       # ATS board tokens; add more over time
-  greenhouse: []                 # boards.greenhouse.io/<token>
-  lever: []                      # jobs.lever.co/<company>
-  ashby: []                      # jobs.ashbyhq.com/<company>
+  # Boards with UAE/India tech or entry-level jobs, from job-board-aggregator's data, each checked live
+  # 2026-11-26. Every board is one request per run, no quota; remove one that only sends noise.
+  greenhouse: [celonis, hackerrank, agoda, enterpret, reltio, karya, yipitdatajobs, point72, audiomob, vaticlabs]
+  lever: [brillio-2, hevodata, netomi, fampay, cin7, ifm-us]
+  ashby: [opengov, handshake, uipath, bureau, parspec, brainco, mexdigital, harmattan-ai]
   smartrecruiters: ["EtihadAirways5"]   # jobs.smartrecruiters.com/<company>; this one is Etihad
+  workable: []                   # apply.workable.com/<account>
+
+# No Workday source: most Workday career sites (PwC, GE HealthCare, BlackRock, NVIDIA, RTX, ...) answer 429
+# from Cloudflare's bot protection to Python clients (tested 2026-11-26). Use their LinkedIn alerts instead.
+
+# LinkedIn/Indeed/Glassdoor/Naukri/Bayt via python-jobspy. Off: it scrapes the boards (against their terms)
+# and is often blocked from GitHub's servers. To try it: pip install python-jobspy, then enabled: true.
+jobspy:
+  enabled: false
+  sites: ["linkedin", "indeed", "glassdoor", "naukri", "bayt"]
+  searches:
+    - {term: "software engineer fresher", location: "Dubai", country_indeed: "united arab emirates"}
+    - {term: "graduate software engineer", location: "India", country_indeed: "india"}
+  results_wanted: 20
+  hours_old: 72
 
 # Company portals with their own JSON feed (none of these use Workday; see README)
 portals:
@@ -62,6 +81,7 @@ jsearch:
     - {query: "software developer fresher in India", country: "in"}
   date_posted: "3days"
   job_requirements: ""           # optional JSearch experience filter; "no_experience,under_3_years_experience" left only 1 of ~28 jobs
+  blocked_publishers: ["jobleads", "trabajo", "talent.com"]   # paywalled or Arabic-only; another link is used, else Google's
   min_hours_between_runs: 10     # hourly workflow, but JSearch fires ~twice a day
   monthly_limit: 180             # stop calling at this many requests per month
   warn_at: 150                   # one Telegram warning per month at this count
