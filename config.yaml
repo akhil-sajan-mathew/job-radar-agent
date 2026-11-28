@@ -67,10 +67,10 @@ portals:
   emirates: true                 # emiratesgroupcareers.com (Avature behind a custom site)
   ibm: true                      # careers.ibm.com search API, UAE + India. Undocumented: may break
 
-# Pages to watch for changes ("page changed, check it"). Sites that block non-browser clients
-# (tcs.com answers 403) just count as a failing source.
-page_watch:
-  - {name: "TCS careers (India)", url: "https://www.tcs.com/careers/india", location: "India"}
+# Pages to watch for changes ("page changed, check it"). Sites that block non-browser clients count as a failing
+# source: tcs.com answers 403 (tested 2026-11-28), so it was removed. For TCS use the Naukri/LinkedIn alerts.
+# Example: - {name: "Some careers page", url: "https://example.com/careers", location: "India"}
+page_watch: []
 
 # JSearch (RapidAPI) free plan: 200 requests/month hard limit.
 # 3 queries x 2 runs/day x 30 days = 180, so the default budget just fits.
