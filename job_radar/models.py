@@ -3,6 +3,7 @@ import html
 import re
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.parse import quote_plus
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +28,14 @@ def country_from_location(location: str) -> Country:
     if _IN.search(loc):
         return "IN"
     return "OTHER"  # bare "Remote" lands here on purpose
+
+
+def search_link(company: str, title: str, place: str = "") -> str:
+    """Google search for the exact company and title, for when a posting has no link of its own."""
+    title = re.sub(r"\s*-\s*R?\d{5,}$", "", title)  # requisition ids like "- R01574115"
+    company = re.sub(r"[\s,]*\b(private limited|pvt\.? ltd\.?|ltd\.?|limited|llc|inc\.?|fz-?llc|fzco|fze)$", "",
+                     company, flags=re.I)  # sites drop or abbreviate these
+    return "https://www.google.com/search?q=" + quote_plus(f'"{company}" "{title}" {place}'.strip())
 
 
 def strip_html(text: str | None) -> str:
@@ -80,8 +89,9 @@ class Job(BaseModel):
 
     @property
     def title_only(self) -> bool:
-        """Alert emails: the description is the email subject, so the model only had the title to go on."""
-        return self.source.startswith("email:")
+        """The model only had the title to go on: alert emails (the description is the subject) and feeds that send
+        just an intro (IBM's is ~250 characters, with the experience requirement on the job page)."""
+        return self.source.startswith("email:") or len(self.description) < 400
 
 
 def make_job(

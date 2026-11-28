@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..config import Config
 from ..db import Db, now_iso
-from ..models import make_job, parse_dt
+from ..models import make_job, parse_dt, search_link
 from .base import get_json
 
 log = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ class JSearch:
 
     def _link(self, j: dict) -> str:
         """Best apply link: the company's own, then LinkedIn, then any other publisher not in
-        jsearch.blocked_publishers (paywalled or foreign-language aggregators), then Google's job page.
+        jsearch.blocked_publishers (paywalled or foreign-language aggregators), then a Google search for the exact job.
         shortcut: apply_options/is_direct/job_publisher are read defensively, not yet checked against a live reply."""
         blocked = [b.lower() for b in self.cfg.jsearch.blocked_publishers]
         options = [(o.get("apply_link") or "", o) for o in j.get("apply_options") or [] if isinstance(o, dict)]
@@ -72,7 +72,11 @@ class JSearch:
         ok = [(url, o) for url, o in options if url and not any(
             b in url.lower() or b in str(o.get("publisher") or "").lower() for b in blocked)]
         ok.sort(key=lambda p: (not p[1].get("is_direct"), "linkedin." not in p[0].lower()))
-        return ok[0][0] if ok else j.get("job_google_link") or ""  # Google's page lists every place it's posted
+        if ok:
+            return ok[0][0]
+        # Google's own job_google_link opens a general jobs list, so search for the exact job instead
+        title = j.get("job_title")
+        return search_link(j.get("employer_name") or "", title, j.get("job_city") or "") if title else ""
 
     def _job(self, j: dict, url: str):
         loc = ", ".join(p for p in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if p) or (

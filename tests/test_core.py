@@ -30,7 +30,7 @@ def test_experience(text, want):
 
 def job(**kw):
     d = dict(source="x", source_id="1", title="Software Engineer", company="Acme", location="Dubai",
-             url="http://a", description="Python role", posted_at=datetime.now(timezone.utc))
+             url="http://a", description="Python role. " + "Details. " * 60, posted_at=datetime.now(timezone.utc))
     return make_job(**{**d, **kw})
 
 
@@ -235,3 +235,16 @@ def test_dedupe_keeps_different_roles(a, b):
     from job_radar.filter import fuzzy_duplicates
     kept, dups = fuzzy_duplicates([job(title=b)], [("Acme", a, "AE")])
     assert kept and not dups
+
+
+def test_short_feed_descriptions_count_as_title_only():
+    # IBM's feed leaves out the requirements, e.g. "Years of Experience: 5 - 8"
+    ibm = job(source="ibm", title="Data Engineer-Data Platforms-AWS", description="Entry Level. A career at IBM")
+    assert ibm.title_only and not job().title_only
+
+
+def test_alert_without_a_link_says_so():
+    j = job(source="jsearch", url="https://www.google.com/search?q=%22Maseera%22")
+    text = format_job(j)
+    assert "No direct link found, search for it: https://www.google.com/search?q=%22Maseera%22" in text
+    assert "Apply:" not in text and "Other listings" not in text

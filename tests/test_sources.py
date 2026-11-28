@@ -123,7 +123,9 @@ def test_jsearch_prefers_direct_then_linkedin_and_skips_blocked_publishers(cfg):
     base = {"job_apply_link": "https://www.jobleads.com/ae/job/x", "job_publisher": "JobLeads",
             "job_google_link": "https://www.google.com/search?q=x"}
     opt = lambda url, direct=False: {"publisher": "p", "apply_link": url, "is_direct": direct}  # noqa: E731
-    assert js._link(base) == "https://www.google.com/search?q=x"  # only a blocked one: Google's page
+    named = {**base, "job_title": "Software Development", "employer_name": "Maseera Pvt Ltd", "job_city": "Dubai"}
+    assert js._link(named) == (  # only a blocked one: a search for the exact job, not Google's general jobs list
+        "https://www.google.com/search?q=%22Maseera%22+%22Software+Development%22+Dubai")
     li, own = "https://www.linkedin.com/jobs/view/1", "https://acme.com/careers/1"
     assert js._link({**base, "apply_options": [opt("https://ae.talent.com/x"), opt(li), opt(own, True)]}) == own
     assert js._link({**base, "apply_options": [opt("https://bayt.com/x"), opt(li)]}) == li

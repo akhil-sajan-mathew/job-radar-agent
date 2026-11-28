@@ -1,13 +1,11 @@
 import logging
-import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import quote_plus
 
 import httpx
 
 from .filter import DIRECT
-from .models import Job
+from .models import Job, search_link
 
 log = logging.getLogger(__name__)
 PACE = 1.0  # Telegram allows ~1 msg/sec per chat
@@ -39,13 +37,13 @@ def format_job(job: Job, now: datetime | None = None) -> str:
             lines.append(f"Missing: {', '.join(m.missing_skills)}")
     if job.flags:
         lines.append("⚠️ Posting contains hidden or instruction-like text: treat its score with caution")
-    lines.append(f"Apply: {job.url}")
-    if job.source not in DIRECT:  # aggregator or email link: other places it's posted, e.g. the company's own site.
-        # Google, not LinkedIn: LinkedIn's search fills the page with other companies' jobs when this one isn't there
-        title = re.sub(r"\s*-\s*R?\d{5,}$", "", job.title)  # requisition ids like "- R01574115"
-        company = re.sub(r"[\s,]*\b(private limited|pvt\.? ltd\.?|ltd\.?|limited|llc|inc\.?|fz-?llc|fzco|fze)$", "",
-                         job.company, flags=re.I)  # sites drop or abbreviate these
-        lines.append("Other listings: https://www.google.com/search?q=" + quote_plus(f'"{company}" "{title}"'))
+    if job.url.startswith("https://www.google.com/search"):  # JSearch had no usable apply link
+        lines.append(f"No direct link found, search for it: {job.url}")
+    else:
+        lines.append(f"Apply: {job.url}")
+        if job.source not in DIRECT:  # aggregator or email link: other places it's posted. Google, not LinkedIn:
+            # LinkedIn's search fills the page with other companies' jobs when this one isn't there
+            lines.append(f"Other listings: {search_link(job.company, job.title)}")
     return NL.join(lines + [f"#{job.id[:6]}"])  # the ref for /cover and /why
 
 

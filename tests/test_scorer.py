@@ -25,8 +25,8 @@ def reply(payload):
 
 
 def job(i="1", country_city="Dubai", title="Graduate Engineer"):
-    return make_job("jsearch", i, title, "Acme", country_city, f"http://a/{i}", "Python role",
-                    datetime.now(timezone.utc))
+    text = "Python role. " + "Details. " * 60  # under 400 characters counts as title-only
+    return make_job("jsearch", i, title, "Acme", country_city, f"http://a/{i}", text, datetime.now(timezone.utc))
 
 
 def test_parse_score_validates():
