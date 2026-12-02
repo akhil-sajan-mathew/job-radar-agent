@@ -103,7 +103,7 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
 
 
 # company-owned links
-DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "emirates", "ibm"}
+DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "emirates", "ibm", "workday"}
 
 
 def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]]) -> tuple[list[Job], list[Job]]:

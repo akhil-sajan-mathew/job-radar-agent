@@ -24,8 +24,8 @@ Apply: https://boards.greenhouse.io/acme/jobs/123
  (APIs, alert emails)                   (0-100 vs resume)  (hard stops)   (+ cover note)
 ```
 
-1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), the Emirates and IBM
-   career sites, the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
+1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), the Emirates, IBM and
+   Genpact (Workday) career sites, the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
    Job boards are never scraped.
 2. **Dedupe.** Exact matches by job id, plus reposts: the same company and title written differently
    ("3Wheels.Ai" / "3Wheels AI", "(Fresher)", "Remote Work").
@@ -48,7 +48,7 @@ python -m job_radar.main --dry-run
 ```
 
 `--dry-run` prints the alerts instead of sending them and doesn't record jobs as seen. To try a single source, add
-`--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `jsearch`). JSearch uses real quota even in a dry run.
+`--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `workday`, `jsearch`). JSearch uses real quota even in a dry run.
 
 Then:
 
@@ -128,6 +128,7 @@ because the token expired, it tells you on Telegram. To undo, call `deleteWebhoo
 | `cover` | When cover notes are written (`min_score` 80, `max_per_run` 3) |
 | `companies` | Job board names per platform, e.g. `greenhouse: [celonis, agoda]` |
 | `portals` | Emirates and IBM career sites on or off |
+| `workday` | Workday career sites known to answer, with an optional country, e.g. Genpact in India |
 | `jsearch` | Up to 3 queries, blocked publishers, monthly budget |
 | `page_watch` | Career pages to watch for any change |
 | `jobspy` | Optional scraper, off (see "Deliberately left out") |
@@ -145,6 +146,7 @@ UAE/India tech or entry-level jobs. Each board is one request per run.
 | SmartRecruiters (Etihad) | Direct link, no description | Experience can't be checked before scoring |
 | Emirates Group | Title and location | The site's own search feed. It has no per-job links, so alerts link to the search page |
 | IBM | Entry-level and internship roles in UAE and India | An undocumented API: it may break |
+| Workday (Genpact) | Direct link, India offices, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
 | JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
 | Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
 | Page watcher | "Page changed" alerts | For career pages with no API |
@@ -192,8 +194,9 @@ Google may use prompts to improve its products, which is why `resume.md` has no 
 
 ## Deliberately left out
 
-- **Workday:** most Workday career sites block non-browser clients through Cloudflare (HTTP 429). Getting past that
-  would mean disguising the tool as a browser, so those companies are covered through their LinkedIn alerts instead.
+- **Most Workday sites:** most Workday career sites block non-browser clients through Cloudflare (HTTP 429). Getting
+  past that would mean disguising the tool as a browser, so those companies are covered through their LinkedIn alerts
+  instead. Sites that do answer, like Genpact's, go under `workday` in `config.yaml`.
 - **JobSpy** (LinkedIn, Indeed, Glassdoor, Naukri, Bayt): built in but off, because it scrapes those sites against
   their terms and is often blocked from GitHub's servers. To try it locally: `pip install python-jobspy`, set
   `jobspy.enabled: true`, then run `--dry-run --source jobspy`.

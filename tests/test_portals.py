@@ -85,3 +85,75 @@ def test_page_watch_blocked_site_is_an_error():
     respx.get("https://example.com/x").respond(403)
     pw = PageWatcher([PageWatch(name="X", url="https://example.com/x")], httpx.Client(), Db(":memory:"))
     assert pw.fetch() == [] and pw.errors == 1
+
+
+WD = "https://genpact.wd108.myworkdayjobs.com/wday/cxs/genpact/External_Careers"
+FACETS = [{"facetParameter": "locationMainGroup", "values": [{"facetParameter": "locations", "values": [
+    {"descriptor": "1401-G-India: Stellar, STPI, Noida", "id": "in1"},
+    {"descriptor": "3502-G-Guatemala: Zona 12", "id": "gt1"}]}]}]
+
+
+def wd_post(i, posted):
+    return {"title": f"Developer {i}", "externalPath": f"/job/Noida/Developer-{i}_JR{i}",
+            "locationsText": "1401-G-India: Stellar, STPI, Noida", "postedOn": posted}
+
+
+@respx.mock
+def test_workday_country_facet_age_and_details(monkeypatch):
+    from job_radar.config import WorkdaySite
+    from job_radar.sources import workday
+    monkeypatch.setattr(workday, "EXTRA_PACE", 0)
+    monkeypatch.setattr("job_radar.sources.base.PACE", 0)
+    lists = respx.post(f"{WD}/jobs").mock(side_effect=[
+        httpx.Response(200, json={"total": 3, "facets": FACETS, "jobPostings": []}),
+        httpx.Response(200, json={"total": 3, "jobPostings": [
+            wd_post(1, "Posted Today"), wd_post(2, "Posted 2 Days Ago"), wd_post(3, "Posted 30+ Days Ago")]})])
+    detail = respx.get(url__startswith=f"{WD}/job/").respond(json={"jobPostingInfo": {
+        "jobDescription": "<p>0-1 year experience in Python</p>", "location": "1401-G-India: Stellar, STPI, Noida",
+        "country": {"descriptor": "India"}, "startDate": "2026-12-01",
+        "externalUrl": "https://genpact.wd108.myworkdayjobs.com/External_Careers/job/x"}})
+    db = Db(":memory:")
+    site = WorkdaySite(company="Genpact", url="https://genpact.wd108.myworkdayjobs.com/External_Careers",
+                       country="India")
+    jobs = workday.Workday([site], httpx.Client(), db).fetch()
+    assert b'"locations": ["in1"]' in lists.calls[1].request.content.replace(b'":[', b'": [')
+    assert [j.title for j in jobs] == ["Developer 1", "Developer 2"]  # 30+ days dropped
+    assert jobs[0].location == "Stellar, STPI, Noida, India" and jobs[0].country == "IN"
+    assert "0-1 year" in jobs[0].description and jobs[0].posted_at.day == 1 and detail.call_count == 2
+    db.save(jobs[0], "notified")
+    lists.side_effect = None
+    lists.return_value = httpx.Response(200, json={"total": 1, "facets": FACETS,
+                                                   "jobPostings": [wd_post(1, "Posted Today")]})
+    again = workday.Workday([site], httpx.Client(), db).fetch()
+    assert len(again) == 1 and detail.call_count == 2  # already seen: no detail request
+
+
+@respx.mock
+def test_workday_blocked_site_counts_as_error(monkeypatch):
+    from job_radar.config import WorkdaySite
+    from job_radar.sources import workday
+    monkeypatch.setattr(workday, "EXTRA_PACE", 0)
+    monkeypatch.setattr("job_radar.sources.base.PACE", 0)
+    respx.post(f"{WD}/jobs").respond(429)
+    src = workday.Workday([WorkdaySite(company="Genpact", url="https://genpact.wd108.myworkdayjobs.com/External_Careers")],
+                          httpx.Client(), Db(":memory:"))
+    assert src.fetch() == [] and src.errors == 1
+
+
+@respx.mock
+def test_workday_description_cap_and_refusal(monkeypatch):
+    from job_radar.config import WorkdaySite
+    from job_radar.sources import workday
+    monkeypatch.setattr(workday, "EXTRA_PACE", 0)
+    monkeypatch.setattr(workday, "MAX_DETAILS", 1)
+    monkeypatch.setattr("job_radar.sources.base.PACE", 0)
+    respx.post(f"{WD}/jobs").respond(json={"total": 3, "jobPostings": [wd_post(i, "Posted Today") for i in (1, 2, 3)]})
+    ok = {"jobPostingInfo": {"jobDescription": "Python", "location": "Noida"}}
+    detail = respx.get(url__startswith=f"{WD}/job/").mock(side_effect=[httpx.Response(200, json=ok)])
+    site = WorkdaySite(company="Genpact", url="https://genpact.wd108.myworkdayjobs.com/External_Careers")
+    src = workday.Workday([site], httpx.Client(), Db(":memory:"))
+    assert [j.title for j in src.fetch()] == ["Developer 1"]  # cap of 1: the others wait, not sent title-only
+    assert detail.call_count == 1 and src.errors == 0
+    detail.side_effect = [httpx.Response(429)]
+    jobs = src.fetch()  # first 429 stops description requests; all three go out title-only
+    assert [j.description for j in jobs] == ["", "", ""] and detail.call_count == 2

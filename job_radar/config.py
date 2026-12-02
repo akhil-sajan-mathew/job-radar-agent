@@ -81,6 +81,13 @@ class Portals(BaseModel):
     ibm: bool = False
 
 
+class WorkdaySite(BaseModel):
+    company: str
+    url: str  # the careers page, e.g. https://genpact.wd108.myworkdayjobs.com/External_Careers
+    country: str = ""  # keep only offices whose name contains this, e.g. "India"; empty = everywhere
+    max_age_days: int = 3
+
+
 class PageWatch(BaseModel):
     name: str
     url: str
@@ -113,6 +120,7 @@ class Config(BaseModel):
     jobspy: JobSpy = JobSpy()
     jsearch: JSearch
     portals: Portals = Portals()
+    workday: list[WorkdaySite] = []
     page_watch: list[PageWatch] = []
 
 

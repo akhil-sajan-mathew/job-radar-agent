@@ -15,7 +15,8 @@ locations:
 
 filters:
   include_keywords: ["engineer", "developer", "graduate", "trainee", "associate", "junior", "fresher", "intern", "internship"]
-  exclude_keywords: ["senior", "sr.", "lead", "principal", "staff", "manager", "architect", "head of"]
+  exclude_keywords: ["senior", "sr.", "lead", "principal", "staff", "manager", "architect", "head of",
+                     "f&a", "customer care", "moderation"]   # non-tech "Associate" roles (Genpact)
   exclude_companies: ["We-intern"]     # training institutes that charge candidates; case, spaces, Pvt/Ltd ignored
   max_job_age_days: 3
   email_requires_fresher_title: true   # alert emails have no description, so require graduate/intern/junior/etc. in the title
@@ -48,8 +49,11 @@ companies:                       # ATS board tokens; add more over time
   smartrecruiters: ["EtihadAirways5"]   # jobs.smartrecruiters.com/<company>; this one is Etihad
   workable: []                   # apply.workable.com/<account>
 
-# No Workday source: most Workday career sites (PwC, GE HealthCare, BlackRock, NVIDIA, RTX, ...) answer 429
-# from Cloudflare's bot protection to Python clients (tested 2026-11-26). Use their LinkedIn alerts instead.
+# Workday career sites. Most (PwC, GE HealthCare, BlackRock, NVIDIA, RTX, ...) answer 429 from Cloudflare's bot
+# protection to Python clients (tested 2026-11-26), so only sites checked to answer go here. Genpact answers
+# (tested 2026-12-02) but rate-limits bursts; a run makes a few list requests plus one per new posting.
+workday:
+  - {company: "Genpact", url: "https://genpact.wd108.myworkdayjobs.com/External_Careers", country: "India"}
 
 # LinkedIn/Indeed/Glassdoor/Naukri/Bayt via python-jobspy. Off: it scrapes the boards (against their terms)
 # and is often blocked from GitHub's servers. To try it: pip install python-jobspy, then enabled: true.
