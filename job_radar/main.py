@@ -11,8 +11,10 @@ from .filter import fuzzy_duplicates, gate, reject_reason
 from .notify import NL, Notifier, rank
 from .scorer import Scorer
 from .sources.adzuna import Adzuna
+from .sources.amazon import Amazon
 from .sources.ashby import Ashby
 from .sources.base import new_client
+from .sources.eightfold import Eightfold
 from .sources.email_alerts import EmailAlerts
 from .sources.emirates import Emirates
 from .sources.greenhouse import Greenhouse
@@ -20,8 +22,10 @@ from .sources.ibm import IBM
 from .sources.jobspy import JobSpy
 from .sources.jsearch import JSearch
 from .sources.lever import Lever
+from .sources.oracle import OracleHCM
 from .sources.page_watch import PageWatcher
 from .sources.smartrecruiters import SmartRecruiters
+from .sources.talentbrew import TalentBrew
 from .sources.workable import Workable
 from .sources.workday import Workday
 
@@ -44,8 +48,16 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
         sources.append(Emirates(client))
     if cfg.portals.ibm:
         sources.append(IBM(client))
+    if cfg.portals.amazon:
+        sources.append(Amazon(client))
     if cfg.workday:
         sources.append(Workday(cfg.workday, client, db))
+    if cfg.eightfold:
+        sources.append(Eightfold(cfg.eightfold, client, db))
+    if cfg.oracle:
+        sources.append(OracleHCM(cfg.oracle, client, db))
+    if cfg.talentbrew:
+        sources.append(TalentBrew(cfg.talentbrew, client, db))
     if cfg.page_watch:
         sources.append(PageWatcher(cfg.page_watch, client, db))
     if env.get("ADZUNA_APP_ID") and env.get("ADZUNA_APP_KEY"):

@@ -24,8 +24,8 @@ Apply: https://boards.greenhouse.io/acme/jobs/123
  (APIs, alert emails)                   (0-100 vs resume)  (hard stops)   (+ cover note)
 ```
 
-1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), the Emirates, IBM and
-   Genpact (Workday) career sites, the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
+1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), big-company career sites
+   (Amazon, Microsoft, Qualcomm, NVIDIA, JPMorgan, Oracle, Optum, Genpact, IBM, Emirates and more), the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
    Job boards are never scraped.
 2. **Dedupe.** Exact matches by job id, plus reposts: the same company and title written differently
    ("3Wheels.Ai" / "3Wheels AI", "(Fresher)", "Remote Work").
@@ -48,7 +48,8 @@ python -m job_radar.main --dry-run
 ```
 
 `--dry-run` prints the alerts instead of sending them and doesn't record jobs as seen. To try a single source, add
-`--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `workday`, `jsearch`). JSearch uses real quota even in a dry run.
+`--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `amazon`, `workday`, `eightfold`, `oracle`,
+`talentbrew`, `jsearch`). JSearch uses real quota even in a dry run.
 
 Then:
 
@@ -127,8 +128,9 @@ because the token expired, it tells you on Telegram. To undo, call `deleteWebhoo
 | `scoring` | Gemini model, `notify_threshold` (65), `title_only_max_score` (70), daily request budget |
 | `cover` | When cover notes are written (`min_score` 80, `max_per_run` 3) |
 | `companies` | Job board names per platform, e.g. `greenhouse: [celonis, agoda]` |
-| `portals` | Emirates and IBM career sites on or off |
+| `portals` | Emirates, IBM and Amazon career sites on or off |
 | `workday` | Workday career sites known to answer, with an optional country, e.g. Genpact in India |
+| `eightfold`, `oracle`, `talentbrew` | Big-company career sites by platform (company, site URL, plus `domain` or `site`) |
 | `jsearch` | Up to 3 queries, blocked publishers, monthly budget |
 | `page_watch` | Career pages to watch for any change |
 | `jobspy` | Optional scraper, off (see "Deliberately left out") |
@@ -146,7 +148,11 @@ UAE/India tech or entry-level jobs. Each board is one request per run.
 | SmartRecruiters (Etihad) | Direct link, no description | Experience can't be checked before scoring |
 | Emirates Group | Title and location | The site's own search feed. It has no per-job links, so alerts link to the search page |
 | IBM | Entry-level and internship roles in UAE and India | An undocumented API: it may break |
-| Workday (Genpact) | Direct link, India offices, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
+| Amazon | Tech roles in UAE and India, full description | An undocumented feed: it may break |
+| Eightfold (Microsoft, Qualcomm, NVIDIA, Micron, Vodafone, PayPal) | Direct link, full description | Undocumented search API. Descriptions for up to 8 new postings per site per run; the rest wait |
+| Oracle Cloud (JPMorgan Chase, Oracle) | Direct link, full description | Public careers REST API. Same description cap |
+| TalentBrew (Optum / UnitedHealth Group) | Direct link, full description and date from the job page | Undocumented. The list has no dates, so each new posting's page is fetched (8 per run) |
+| Workday (Genpact, Deutsche Bank) | Direct link, India offices, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
 | JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
 | Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
 | Page watcher | "Page changed" alerts | For career pages with no API |

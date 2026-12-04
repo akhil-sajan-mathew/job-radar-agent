@@ -4,7 +4,7 @@ import time
 
 import httpx
 
-from ..models import Job
+from ..models import Job, make_job
 
 log = logging.getLogger(__name__)
 PACE = 0.5  # seconds between requests
@@ -30,6 +30,32 @@ def get_json(client: httpx.Client, url: str, retry: bool = True, method: str = "
                 raise
             time.sleep(2)
     raise AssertionError("unreachable")
+
+
+class Details:
+    """Second request for the full description of postings whose search results have none. Only for
+    postings not seen before, at most `cap` a run (the rest are left out and come back next run); after
+    the first failure the rest go out title-only, like alert-email jobs, rather than being held back."""
+
+    def __init__(self, db, cap: int):
+        self.db, self.left, self.refused = db, cap, False
+
+    def fill(self, fetch, **job) -> Job | None:
+        """`job` is make_job's arguments without the description; `fetch()` returns the fields to add or
+        replace, at least `description`."""
+        bare = make_job(description="", **job)
+        if self.refused or self.db.seen(bare.id):
+            return bare  # a seen posting is dropped by the pipeline, so its description is never needed
+        if self.left <= 0:
+            return None
+        try:
+            extra = fetch()
+            self.left -= 1
+        except Exception as e:
+            log.warning("%s descriptions refused, sending title-only: %s", job.get("source"), e)
+            self.refused = True
+            return bare
+        return make_job(**(job | extra))
 
 
 def board_name(token: str) -> str:

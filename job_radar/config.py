@@ -79,6 +79,7 @@ class JobSpy(BaseModel):
 class Portals(BaseModel):
     emirates: bool = False
     ibm: bool = False
+    amazon: bool = False
 
 
 class WorkdaySite(BaseModel):
@@ -86,6 +87,19 @@ class WorkdaySite(BaseModel):
     url: str  # the careers page, e.g. https://genpact.wd108.myworkdayjobs.com/External_Careers
     country: str = ""  # keep only offices whose name contains this, e.g. "India"; empty = everywhere
     max_age_days: int = 3
+
+
+class Site(BaseModel):
+    company: str
+    url: str  # the careers site's root, e.g. https://careers.qualcomm.com
+
+
+class EightfoldSite(Site):
+    domain: str  # the "domain" the site's search sends, usually the company's web domain
+
+
+class OracleSite(Site):
+    site: str  # the site number in the careers URL, e.g. CX_1001 in .../sites/CX_1001/...
 
 
 class PageWatch(BaseModel):
@@ -121,6 +135,9 @@ class Config(BaseModel):
     jsearch: JSearch
     portals: Portals = Portals()
     workday: list[WorkdaySite] = []
+    eightfold: list[EightfoldSite] = []
+    oracle: list[OracleSite] = []
+    talentbrew: list[Site] = []
     page_watch: list[PageWatch] = []
 
 
