@@ -129,6 +129,26 @@ def test_workday_country_facet_age_and_details(monkeypatch):
 
 
 @respx.mock
+def test_workday_country_facet_uses_the_sites_parameter(monkeypatch):
+    from job_radar.config import WorkdaySite
+    from job_radar.sources import workday
+    monkeypatch.setattr(workday, "EXTRA_PACE", 0)
+    monkeypatch.setattr("job_radar.sources.base.PACE", 0)
+    dxc = "https://dxctechnology.wd1.myworkdayjobs.com/wday/cxs/dxctechnology/DXCJobs"
+    facets = [{"facetParameter": "locationMainGroup", "values": [
+        {"facetParameter": "locationCountry", "values": [{"descriptor": "United Arab Emirates", "id": "ae"},
+                                                         {"descriptor": "Saudi Arabia", "id": "sa"}]},
+        {"facetParameter": "locations", "values": [{"descriptor": "Reading", "id": "gb1"}]}]}]
+    lists = respx.post(f"{dxc}/jobs").mock(side_effect=[
+        httpx.Response(200, json={"total": 0, "facets": facets, "jobPostings": []}),
+        httpx.Response(200, json={"total": 0, "jobPostings": []})])
+    site = WorkdaySite(company="DXC Technology", url="https://dxctechnology.wd1.myworkdayjobs.com/DXCJobs",
+                       country="United Arab Emirates")
+    workday.Workday([site], httpx.Client(), Db(":memory:")).fetch()
+    assert b'"appliedFacets": {"locationCountry": ["ae"]}' in lists.calls[1].request.content.replace(b'":', b'": ')
+
+
+@respx.mock
 def test_workday_blocked_site_counts_as_error(monkeypatch):
     from job_radar.config import WorkdaySite
     from job_radar.sources import workday

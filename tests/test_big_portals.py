@@ -120,3 +120,29 @@ def test_portal_failure_is_counted_not_raised():
     src = OracleHCM([OracleSite(company="J", url="https://jpmc.fa.oraclecloud.com", site="CX_1")], httpx.Client(),
                     Db(":memory:"))
     assert src.fetch() == [] and src.errors == 1
+
+
+@respx.mock
+def test_phenom_country_filter_age_and_description():
+    from datetime import datetime, timedelta, timezone
+
+    from job_radar.sources.phenom import Phenom
+    now = datetime.now(timezone.utc)
+    jobs = [{"jobId": "34117", "jobSeqNo": "SEQ1", "title": "Graduate Software Engineer",
+             "location": "Abu Dhabi, United Arab Emirates", "postedDate": now.strftime("%Y-%m-%dT%H:%M:%S.000+0000")},
+            {"jobId": "1", "jobSeqNo": "OLD", "title": "Old Role", "location": "Abu Dhabi",
+             "postedDate": (now - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.000+0000")}]
+
+    def answer(request):
+        body = json.loads(request.content)
+        if body["ddoKey"] == "jobDetail":
+            assert body["jobSeqNo"] == "SEQ1" and body["lang"] == "en_us"
+            detail = {"job": {"description": "<p>0-1 years, Python</p>"}}
+            return httpx.Response(200, json={"jobDetail": {"data": detail}})
+        uae = body["selected_fields"] == {"country": ["United Arab Emirates"]}
+        return httpx.Response(200, json={"refineSearch": {"data": {"jobs": jobs if uae else []}}})
+
+    route = respx.post("https://jobs.adnoc.ae/widgets").mock(side_effect=answer)
+    (job,) = Phenom([Site(company="ADNOC", url="https://jobs.adnoc.ae/us/en")], httpx.Client(), Db(":memory:")).fetch()
+    assert job.title == "Graduate Software Engineer" and job.country == "AE" and "Python" in job.description
+    assert job.url == "https://jobs.adnoc.ae/us/en/job/34117" and route.call_count == 3  # UAE, India, one detail

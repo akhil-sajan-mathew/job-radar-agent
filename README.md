@@ -49,7 +49,7 @@ python -m job_radar.main --dry-run
 
 `--dry-run` prints the alerts instead of sending them and doesn't record jobs as seen. To try a single source, add
 `--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `amazon`, `workday`, `eightfold`, `oracle`,
-`talentbrew`, `jsearch`). JSearch uses real quota even in a dry run.
+`talentbrew`, `phenom`, `jsearch`). JSearch uses real quota even in a dry run.
 
 Then:
 
@@ -129,8 +129,8 @@ because the token expired, it tells you on Telegram. To undo, call `deleteWebhoo
 | `cover` | When cover notes are written (`min_score` 80, `max_per_run` 3) |
 | `companies` | Job board names per platform, e.g. `greenhouse: [celonis, agoda]` |
 | `portals` | Emirates, IBM and Amazon career sites on or off |
-| `workday` | Workday career sites known to answer, with an optional country, e.g. Genpact in India |
-| `eightfold`, `oracle`, `talentbrew` | Big-company career sites by platform (company, site URL, plus `domain` or `site`) |
+| `workday` | Workday career sites known to answer, with an optional country, e.g. Genpact in India, DXC in the UAE |
+| `eightfold`, `oracle`, `talentbrew`, `phenom` | Big-company career sites by platform (company, site URL, plus `domain` or `site`) |
 | `jsearch` | Up to 3 queries, blocked publishers, monthly budget |
 | `page_watch` | Career pages to watch for any change |
 | `jobspy` | Optional scraper, off (see "Deliberately left out") |
@@ -152,7 +152,8 @@ UAE/India tech or entry-level jobs. Each board is one request per run.
 | Eightfold (Microsoft, Qualcomm, NVIDIA, Micron, Vodafone, PayPal) | Direct link, full description | Undocumented search API. Descriptions for up to 8 new postings per site per run; the rest wait |
 | Oracle Cloud (JPMorgan Chase, Oracle) | Direct link, full description | Public careers REST API. Same description cap |
 | TalentBrew (Optum / UnitedHealth Group) | Direct link, full description and date from the job page | Undocumented. The list has no dates, so each new posting's page is fetched (8 per run) |
-| Workday (Genpact, Deutsche Bank) | Direct link, India offices, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
+| Workday (Genpact, Deutsche Bank, DXC) | Direct link, offices in the configured country, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
+| Phenom (ADNOC) | Direct link, full description | Undocumented widget API. UAE and India, last 3 days, 8 descriptions per run. Titles marked for UAE Nationals are filtered out |
 | JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
 | Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
 | Page watcher | "Page changed" alerts | For career pages with no API |

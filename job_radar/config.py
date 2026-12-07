@@ -138,6 +138,7 @@ class Config(BaseModel):
     eightfold: list[EightfoldSite] = []
     oracle: list[OracleSite] = []
     talentbrew: list[Site] = []
+    phenom: list[Site] = []
     page_watch: list[PageWatch] = []
 
 

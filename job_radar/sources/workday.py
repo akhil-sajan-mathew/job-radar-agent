@@ -59,13 +59,18 @@ class Workday:
         api = f"https://{u.netloc}/wday/cxs/{tenant}/{board}"
         body = {"appliedFacets": {}, "limit": PAGE, "offset": 0, "searchText": ""}
         first = self.call(f"{api}/jobs", method="POST", json=body)
-        if site.country:  # Workday filters by office, so pick every office in the country
-            ids = [v["id"] for f in first.get("facets", []) if f.get("facetParameter") == "locationMainGroup"
-                   for g in f.get("values", []) for v in g.get("values", [])
-                   if site.country.lower() in v.get("descriptor", "").lower()]
-            if not ids:
+        if site.country:  # every office (Genpact: "locations") or country (DXC: "locationCountry") that matches
+            facets: dict[str, list[str]] = {}
+            for f in first.get("facets", []):
+                if f.get("facetParameter") != "locationMainGroup":
+                    continue
+                for g in f.get("values", []):
+                    for v in g.get("values", []):
+                        if site.country.lower() in v.get("descriptor", "").lower():
+                            facets.setdefault(g.get("facetParameter") or "locations", []).append(v["id"])
+            if not facets:
                 raise ValueError(f"no offices matching {site.country!r}")
-            body["appliedFacets"] = {"locations": ids}
+            body["appliedFacets"] = facets
             first = None
         recent = []  # (posting, age in days): list pages first, then descriptions
         for page in range(MAX_PAGES):

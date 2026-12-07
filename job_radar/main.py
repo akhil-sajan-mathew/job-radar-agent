@@ -24,6 +24,7 @@ from .sources.jsearch import JSearch
 from .sources.lever import Lever
 from .sources.oracle import OracleHCM
 from .sources.page_watch import PageWatcher
+from .sources.phenom import Phenom
 from .sources.smartrecruiters import SmartRecruiters
 from .sources.talentbrew import TalentBrew
 from .sources.workable import Workable
@@ -58,6 +59,8 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
         sources.append(OracleHCM(cfg.oracle, client, db))
     if cfg.talentbrew:
         sources.append(TalentBrew(cfg.talentbrew, client, db))
+    if cfg.phenom:
+        sources.append(Phenom(cfg.phenom, client, db))
     if cfg.page_watch:
         sources.append(PageWatcher(cfg.page_watch, client, db))
     if env.get("ADZUNA_APP_ID") and env.get("ADZUNA_APP_KEY"):
