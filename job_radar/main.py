@@ -72,7 +72,7 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
     else:
         log.warning("jsearch disabled: RAPIDAPI_KEY not set")
     if env.get("IMAP_USER") and env.get("IMAP_APP_PASSWORD"):
-        sources.append(EmailAlerts(env["IMAP_USER"], env["IMAP_APP_PASSWORD"], db))
+        sources.append(EmailAlerts(env["IMAP_USER"], env["IMAP_APP_PASSWORD"], db, client))
     else:
         log.warning("email alerts disabled: IMAP_USER/IMAP_APP_PASSWORD not set")
     return [s for s in sources if only in (None, s.name)]

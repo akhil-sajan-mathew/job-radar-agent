@@ -148,3 +148,32 @@ def test_glassdoor_link_is_stable_and_age_comes_from_the_listing_not_the_email()
     jobs = parse_message(fixture("glassdoor"), "<x>")
     assert jobs[0].url.endswith("?jl=1010297835559") and "utm" not in jobs[0].url
     assert (jobs[0].fetched_at - jobs[0].posted_at).days >= 6  # age6d on top of the email's own date
+
+
+def test_naukri_date_and_experience_come_from_the_link():
+    from datetime import datetime, timezone
+
+    from job_radar.sources.email_alerts import _naukri
+    url = "https://www.naukri.com/jd/job-listings-ai-intern-crisil-bengaluru-2-to-5-years-081226504046?xp=2&src=x"
+    assert _naukri(url) == (datetime(2026, 12, 8, 12, tzinfo=timezone.utc), "Experience: 2 to 5 years")
+    assert _naukri("https://www.naukri.com/jd/job-listings-x-991399504046") == (None, "")  # not a date
+    j = parse_message(fixture("naukri"), "<x>")[0]  # ...-0-to-5-years-151026014079: 15 Oct, not the email's date
+    assert j.posted_at == datetime(2026, 10, 15, 12, tzinfo=timezone.utc) and "0 to 5 years" in j.description
+
+
+@respx.mock
+def test_linkedin_jobs_get_the_listings_real_age():
+    from datetime import datetime, timezone
+    page = respx.get("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4473092770").respond(
+        text='<span class="posted-time-ago__text topcard__flavor--metadata">\n 3 weeks ago\n</span>')
+    respx.get("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4473092771").respond(text="<p>no age</p>")
+    db = Db(":memory:")
+    src = EmailAlerts("u", "p", db, httpx.Client())
+    src.fetch = None  # unused: _linkedin_ages is tested directly
+    jobs = parse_message(fixture("linkedin"), "<x>")
+    jobs[1] = jobs[1].model_copy(update={"url": "https://www.linkedin.com/comm/jobs/view/4473092771/"})
+    aged = src._linkedin_ages(jobs)
+    assert 20 <= (datetime.now(timezone.utc) - aged[0].posted_at).days <= 22 and aged[1].posted_at is None
+    page.respond(429)  # refused: no date, and no more lookups this run
+    aged = EmailAlerts("u", "p", db, httpx.Client())._linkedin_ages(jobs)
+    assert [j.posted_at for j in aged] == [None, None] and page.call_count == 2

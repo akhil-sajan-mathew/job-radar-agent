@@ -19,8 +19,9 @@ filters:
                      "f&a", "customer care", "moderation",   # non-tech "Associate" roles (Genpact)
                      "uae national", "(uaen)", "emirati"]    # Emiratisation roles (ADNOC, G42) you can't apply to
   exclude_companies: ["We-intern"]     # training institutes that charge candidates; case, spaces, Pvt/Ltd ignored
-  max_job_age_days: 3
-  email_requires_fresher_title: true   # alert emails have no description, so require graduate/intern/junior/etc. in the title
+  max_job_age_days: 2               # LinkedIn/Naukri alert jobs use the listing's own date, not the email's
+  email_requires_fresher_title: true   # jobs with no real description (alert emails, refused Workday pages) need
+                                       # graduate/intern/junior/etc. in the title
 
 scoring:                         # Gemini via GEMINI_API_KEY; without the key everything that passes the filter is sent
   model: "gemini-3.1-flash-lite"

@@ -9,7 +9,8 @@ import email.header
 import imaplib
 import logging
 import re
-from datetime import timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
@@ -21,6 +22,7 @@ from ..models import Job, country_from_location, make_job
 log = logging.getLogger(__name__)
 MAX_EMAILS = 50
 WINDOW_DAYS = 7
+MAX_LOOKUPS = 40  # LinkedIn job pages read per run for the real posting age
 
 # sender domain -> (name, regex the job link must match)
 SENDERS = {
@@ -98,6 +100,37 @@ def _glassdoor(url: str) -> tuple[str, timedelta | None]:
         return stable, timedelta(0) if a else None
     n = int(a.group(1)[:-1])
     return stable, timedelta(days=n) if a.group(1).endswith("d") else timedelta(hours=n)
+
+
+def _naukri(url: str) -> tuple[datetime | None, str]:
+    """Naukri's job id starts with the posting date (DDMMYY) and the slug states the experience range:
+    .../job-listings-ai-intern-crisil-bengaluru-0-to-1-years-081226504046 -> (8 Dec 2026, "Experience: 0 to 1 years").
+    The day is taken at noon UTC, mid-way through an Indian working day."""
+    path = urlsplit(url).path.rstrip("/")
+    when = None
+    if m := re.search(r"-(\d\d)(\d\d)(\d\d)\d{6}$", path):
+        try:
+            when = datetime(2000 + int(m[3]), int(m[2]), int(m[1]), 12, tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    exp = re.search(r"-(\d{1,2})-to-(\d{1,2})-years-", path)
+    return when, f"Experience: {exp[1]} to {exp[2]} years" if exp else ""
+
+
+_AGO = re.compile(r"(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago")
+_DAYS = {"minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7, "month": 30, "year": 365}
+
+
+def linkedin_posted(client, url: str, now: datetime) -> datetime | None:
+    """LinkedIn's digests mix in jobs weeks or months old; the public job page says how old ("3 weeks ago")."""
+    m = re.search(r"/jobs/view/(\d+)", url)
+    if not m:
+        return None
+    r = client.get(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m[1]}")
+    r.raise_for_status()
+    a = re.search(r"posted-time-ago__text[^>]*>\s*([^<]+)", r.text)
+    t = _AGO.search(a[1].lower()) if a else None
+    return now - timedelta(days=int(t[1]) * _DAYS[t[2]]) if t else None
 
 
 def _html_body(msg: Message) -> str:
@@ -192,12 +225,15 @@ def parse_message(msg: Message, message_id: str) -> list[Job]:
                 continue
             title, company, location = found
             seen.add(_canonical(it[1]))
-            link, job_posted = it[1], posted
+            link, job_posted, text = it[1], posted, subject
             if name == "glassdoor":
                 link, age = _glassdoor(it[1])
                 job_posted = posted - age if posted and age is not None else posted
+            elif name == "naukri":
+                when, exp = _naukri(it[1])
+                job_posted, text = when or posted, f"{subject}. {exp}" if exp else subject
             jobs.append(make_job(source, _canonical(it[1]), title, company or sender_name,
-                                 _locate(name, location, it[1], subject), link, subject, job_posted))
+                                 _locate(name, location, it[1], subject), link, text, job_posted))
     except Exception as e:
         log.warning("email parser %s failed: %s", name, e)
         jobs = []
@@ -212,8 +248,8 @@ def parse_message(msg: Message, message_id: str) -> list[Job]:
 class EmailAlerts:
     name = "email"
 
-    def __init__(self, user: str, password: str, db: Db, host: str = "imap.gmail.com"):
-        self.user, self.password, self.db, self.host = user, password, db, host
+    def __init__(self, user: str, password: str, db: Db, client=None, host: str = "imap.gmail.com"):
+        self.user, self.password, self.db, self.client, self.host = user, password, db, client, host
         self.errors = 0
         self.processed: list[str] = []  # Message-IDs to mark once their jobs were delivered
 
@@ -255,4 +291,25 @@ class EmailAlerts:
                 conn.logout()
             except Exception:
                 pass
-        return jobs
+        return self._linkedin_ages(jobs)
+
+    def _linkedin_ages(self, jobs: list[Job]) -> list[Job]:
+        """New LinkedIn jobs get the listing's real age instead of the email's date; unknown (None) when the
+        page can't be read. The first refusal stops the lookups for this run."""
+        if not self.client:
+            return jobs
+        now, left, out = datetime.now(timezone.utc), MAX_LOOKUPS, []
+        for j in jobs:
+            if j.source == "email:linkedin" and not self.db.seen(j.id):
+                when = None
+                if left > 0:
+                    left -= 1
+                    try:
+                        when = linkedin_posted(self.client, j.url, now)
+                        time.sleep(0.5)
+                    except Exception as e:
+                        log.warning("linkedin age lookup refused, ages unknown this run: %s", type(e).__name__)
+                        left = 0
+                j = j.model_copy(update={"posted_at": when})
+            out.append(j)
+        return out

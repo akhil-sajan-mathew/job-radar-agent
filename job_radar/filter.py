@@ -97,8 +97,9 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
     wanted = cfg.filters.include_keywords + cfg.profile.target_roles
     if not any(re.search(r"\b" + re.escape(k.lower()) + r"s?\b", haystack) for k in wanted):  # whole words
         return "no include keyword"
-    if cfg.filters.email_requires_fresher_title and job.source.startswith("email:") and not _FRESHER.search(title):
-        return "email job without fresher signal in title"  # emails carry no description to check experience
+    if (cfg.filters.email_requires_fresher_title and job.title_only and job.source != "pagewatch"
+            and not _FRESHER.search(title)):  # no description to check the experience asked for
+        return "title-only job without fresher signal in title"
     return None
 
 

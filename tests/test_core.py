@@ -28,6 +28,9 @@ def test_experience(text, want):
     assert min_years_required(text) == want
 
 
+PAD = "Details. " * 60  # long enough to count as a real description, not title-only
+
+
 def job(**kw):
     d = dict(source="x", source_id="1", title="Software Engineer", company="Acme", location="Dubai",
              url="http://a", description="Python role. " + "Details. " * 60, posted_at=datetime.now(timezone.utc))
@@ -40,7 +43,7 @@ def test_filter(cfg):
     assert reject_reason(job(location="London"), cfg)
     assert reject_reason(job(posted_at=datetime.now(timezone.utc) - timedelta(days=30)), cfg) == "too old"
     assert reject_reason(job(description="engineer, 4+ years of experience"), cfg)
-    assert reject_reason(job(description="engineer, 0-2 years of experience"), cfg) is None
+    assert reject_reason(job(description="engineer, 0-2 years of experience " + PAD), cfg) is None
     assert reject_reason(job(title="Chef", description="cook"), cfg) == "no include keyword"
     assert reject_reason(job(posted_at=None), cfg) is None  # unknown date is kept
 
@@ -190,7 +193,7 @@ def test_title_only_jobs_are_capped_labelled_and_gated(cfg):
 def test_excluded_companies_and_fee_postings(cfg):
     assert reject_reason(job(company="WEINTERN PVT LTD", title="AI/ML Intern"), cfg) == "excluded company"
     assert reject_reason(job(description="Software engineer trainee. Registration fee of Rs. 5000"), cfg)
-    assert reject_reason(job(description="Paid internship for engineers, no fees"), cfg) is None
+    assert reject_reason(job(description="Paid internship for engineers, no fees " + PAD), cfg) is None
 
 
 def test_paid_course_internships_need_two_signals(cfg):
@@ -248,3 +251,10 @@ def test_alert_without_a_link_says_so():
     text = format_job(j)
     assert "No direct link found, search for it: https://www.google.com/search?q=%22Maseera%22" in text
     assert "Apply:" not in text and "Other listings" not in text
+
+
+def test_jobs_without_a_description_need_a_fresher_title(cfg):
+    # Workday sends titles alone when it refuses the description: "Data Engineer 4A" can't be checked for years
+    assert reject_reason(job(source="workday", title="Data Engineer 4A", description=""), cfg)
+    assert reject_reason(job(source="workday", title="Associate Data Engineer", description=""), cfg) is None
+    assert reject_reason(job(source="pagewatch", title="Careers page changed", description="engineer"), cfg) is None
