@@ -152,3 +152,25 @@ def test_format_with_match_and_rank_by_score():
     text = format_job(b)
     assert "🇦🇪 90/100 · B" in text and "Why: great" in text and "Missing: Docker" in text
     assert "Fresher-friendly" in text and "Apply: http://a/2" in text
+
+
+@respx.mock
+def test_a_model_that_is_down_is_not_asked_all_run(monkeypatch):
+    waits = []
+    monkeypatch.setattr("job_radar.scorer.time.sleep", waits.append)
+    main = respx.post(ENDPOINT).respond(503)
+    fb = respx.post(URL.format(model="fb")).mock(return_value=reply(GOOD))
+    s = Scorer("k", "m", "r", httpx.Client(), "fb")
+    assert [s.score(job(str(i))).score for i in range(20)] == [82] * 20
+    assert main.call_count == 3 and fb.call_count == 20  # was 40 failed requests and 20 waits of 20 seconds
+    assert sum(waits) < 200
+
+
+@respx.mock
+def test_a_success_or_a_bad_answer_does_not_count_as_down():
+    main = respx.post(ENDPOINT).mock(side_effect=[httpx.Response(503), reply(GOOD)] * 5 + [reply("garbage")] * 8)
+    s = Scorer("k", "m", "r", httpx.Client())
+    assert all(s.score(job(str(i))) for i in range(5))
+    for i in range(4):
+        assert s.score(job(str(i))) is None  # an answer that isn't JSON: the model is up, so keep asking
+    assert main.call_count == 18

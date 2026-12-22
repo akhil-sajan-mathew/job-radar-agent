@@ -1,7 +1,6 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from ..models import strip_html
 from .base import Details, get_json
 
 log = logging.getLogger(__name__)
@@ -17,13 +16,13 @@ class Eightfold:
 
     name = "eightfold"
 
-    def __init__(self, sites, client, db):
-        self.sites, self.client, self.db, self.errors = sites, client, db, 0
+    def __init__(self, sites, client, db, unwanted=lambda job: None):
+        self.sites, self.client, self.db, self.unwanted, self.errors = sites, client, db, unwanted, 0
 
     def fetch(self):
         jobs = []
         for site in self.sites:
-            base, details = site.url.rstrip("/"), Details(self.db, MAX_DETAILS)
+            base, details = site.url.rstrip("/"), Details(self.db, MAX_DETAILS, self.unwanted)
             cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_AGE_DAYS)
             for country in COUNTRIES:
                 try:
@@ -48,4 +47,4 @@ class Eightfold:
     def description(self, base, domain, position_id):
         data = get_json(self.client, f"{base}/api/pcsx/position_details",
                         params={"domain": domain, "position_id": position_id})["data"]
-        return {"description": strip_html(data["jobDescription"])}
+        return {"description": data["jobDescription"]}

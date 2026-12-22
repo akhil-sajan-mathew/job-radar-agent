@@ -24,8 +24,8 @@ class TalentBrew:
 
     name = "talentbrew"
 
-    def __init__(self, sites, client, db):
-        self.sites, self.client, self.db, self.errors = sites, client, db, 0
+    def __init__(self, sites, client, db, unwanted=lambda job: None):
+        self.sites, self.client, self.db, self.unwanted, self.errors = sites, client, db, unwanted, 0
 
     def fetch(self):
         jobs = []
@@ -44,7 +44,7 @@ class TalentBrew:
         first = get_json(self.client, f"{base}/search-jobs/results", headers=XHR,
                          params=common | {"SearchType": 1, "RecordsPerPage": 1})
         facets = {name: (fid, n) for fid, n, name in FACET.findall(first["filters"])}
-        details, jobs = Details(self.db, MAX_DETAILS), []
+        details, jobs = Details(self.db, MAX_DETAILS, self.unwanted), []
         for country in COUNTRIES:
             if country not in facets:
                 continue  # no openings there right now
@@ -69,6 +69,6 @@ class TalentBrew:
         for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', r.text, re.S):
             data = json.loads(block, strict=False)  # descriptions carry raw newlines
             if isinstance(data, dict) and data.get("@type") == "JobPosting":
-                return {"description": strip_html(data.get("description")),
+                return {"description": data.get("description"),
                         "posted_at": parse_dt(data.get("datePosted"))}
         raise ValueError("no JobPosting data on the job page")

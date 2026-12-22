@@ -1,6 +1,7 @@
 import hashlib
 import html
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import quote_plus
@@ -16,13 +17,19 @@ _AE = re.compile(
     r"|united arab emirates|\buae\b"
 )
 _IN = re.compile(
-    r"\bindia\b|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|delhi|gurgaon|gurugram"
-    r"|noida|kolkata|ahmedabad|kochi|trivandrum|thiruvananthapuram|coimbatore|jaipur"
+    r"\bindia\b|\bind\b|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|delhi|gurgaon|gurugram"
+    r"|noida|kolkata|ahmedabad|kochi|cochin|trivandrum|thiruvananthapuram|coimbatore|jaipur"
+    # alert emails often name just the town or the state
+    r"|kerala|ernakulam|kottayam|kollam|borivali|thrissur|kozhikode|calicut|karnataka|mysuru|mysore|tamil nadu|madurai"
+    r"|tiruchirappalli|telangana|andhra|visakhapatnam|vizag|vijayawada|maharashtra|nagpur|nashik|\bgoa\b|gujarat"
+    r"|vadodara|surat\b(?! thani)|rajasthan|haryana|mohali|chandigarh|uttar pradesh|lucknow|madhya pradesh|indore"
+    r"|west bengal|odisha|bhubaneswar"
 )
 
 
 def country_from_location(location: str) -> Country:
-    loc = location.lower()
+    loc = unicodedata.normalize("NFKD", location.lower())
+    loc = "".join(c for c in loc if not unicodedata.combining(c))  # Glassdoor writes "Hyderābād"
     if _AE.search(loc):
         return "AE"
     if _IN.search(loc):
@@ -116,7 +123,7 @@ def make_job(
         location=location.strip(),
         country=country_from_location(location),
         url=url,
-        description=text[:6000],
+        description=text[:15000],  # the experience asked for can sit past 6,000 characters
         posted_at=posted_at,
         fetched_at=datetime.now(timezone.utc),
         salary=salary,

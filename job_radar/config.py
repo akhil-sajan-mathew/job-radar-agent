@@ -24,6 +24,7 @@ class Locations(BaseModel):
 class Filters(BaseModel):
     include_keywords: list[str]
     exclude_keywords: list[str]
+    seniority_keywords: list[str] = []  # like exclude_keywords, unless the title also says intern, junior, graduate...
     exclude_companies: list[str] = []  # matched ignoring case, spaces, punctuation and Inc/Ltd/Pvt
     max_job_age_days: int = 7
     email_requires_fresher_title: bool = True
@@ -87,6 +88,7 @@ class WorkdaySite(BaseModel):
     url: str  # the careers page, e.g. https://genpact.wd108.myworkdayjobs.com/External_Careers
     country: str = ""  # keep only offices whose name contains this, e.g. "India"; empty = everywhere
     max_age_days: int = 3
+    often_blocked: bool = False  # answers only some runs: a refusal is logged but isn't a source failure
 
 
 class Site(BaseModel):
@@ -118,9 +120,10 @@ class JSearch(BaseModel):
     date_posted: str = "3days"
     job_requirements: str = ""  # JSearch filter, e.g. "no_experience,under_3_years_experience"
     blocked_publishers: list[str] = []  # skip apply links whose host or publisher contains one of these
-    min_hours_between_runs: int = 10
-    monthly_limit: int = 180
-    warn_at: int = 150
+    min_hours_between_runs: int = 11
+    monthly_limit: int = 190
+    renews_on_day: int = 1  # day of the month the RapidAPI plan renews: the day you subscribed
+    warn_at: int = 188
 
 
 class Config(BaseModel):

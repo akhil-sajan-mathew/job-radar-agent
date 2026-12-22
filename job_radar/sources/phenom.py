@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from ..models import parse_dt, strip_html
+from ..models import parse_dt
 from .base import Details, get_json
 
 log = logging.getLogger(__name__)
@@ -19,15 +19,15 @@ class Phenom:
 
     name = "phenom"
 
-    def __init__(self, sites, client, db):
-        self.sites, self.client, self.db, self.errors = sites, client, db, 0
+    def __init__(self, sites, client, db, unwanted=lambda job: None):
+        self.sites, self.client, self.db, self.unwanted, self.errors = sites, client, db, unwanted, 0
 
     def fetch(self):
         jobs = []
         for site in self.sites:
             root, region, lang = site.url.rstrip("/").rsplit("/", 2)
             ctx = {"lang": f"{lang}_{region}", "deviceType": "desktop", "country": region}
-            details = Details(self.db, MAX_DETAILS)
+            details = Details(self.db, MAX_DETAILS, self.unwanted)
             cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_AGE_DAYS)
             for country in COUNTRIES:
                 try:
@@ -58,4 +58,4 @@ class Phenom:
         data = get_json(self.client, f"{root}/widgets", method="POST",
                         json=ctx | {"pageName": "job", "ddoKey": "jobDetail", "jobSeqNo": seq})
         job = data["jobDetail"]["data"]["job"]
-        return {"description": strip_html(job.get("description"))}
+        return {"description": job.get("description")}

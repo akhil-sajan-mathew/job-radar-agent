@@ -1,6 +1,7 @@
 import logging
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 import httpx
@@ -11,6 +12,7 @@ from .models import Job, Match
 
 log = logging.getLogger(__name__)
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+MAX_STREAK = 3  # a model that fails this often in a row is down: not asked again this run
 PACE = 4.5  # free tier is ~15 requests/minute (check AI Studio for your project's real limit)
 
 PROMPT = """You screen job postings for a fresh graduate. Reply with JSON only.
@@ -31,14 +33,18 @@ Score 0-100 how worthwhile it is for this candidate to apply:
 - role and skill match to the resume;
 - experience required must fit a fresh graduate with 0 years: penalize roles needing 3+ years heavily;
   do NOT penalize when experience is not stated, and do not invent requirements missing from the text;
-- for UAE roles, whether a non-local candidate appears eligible (visa/relocation wording).
+- for UAE roles, whether this candidate appears eligible: judge any visa, residency or relocation wording by the
+  visa status in the resume (none stated: needs sponsorship). A UAE residence visa meets a demand for local
+  candidates or UAE residents, but not for UAE nationals.
 
-JSON keys: score (integer 0-100), reason (one short sentence), experience_required (e.g. "0-2 years" or
-"not stated"), fresher_friendly (boolean: false when the posting asks for more experience than a fresh
-graduate has), visa_or_relocation ("sponsors" | "local candidates only" | "not stated"), missing_skills
-(list of short strings), must_haves (list of {{"requirement": short string, "met": boolean}}: only the hard
-requirements the posting itself states as required, such as years of experience, a degree, a certification,
-a language or local residency; "met" is whether this candidate's resume satisfies it; empty list if none)."""
+JSON keys: score (integer 0-100), reason (one short sentence), experience_required (e.g. "0-2 years" or "not
+stated"), fresher_friendly (boolean: false when the posting asks for more experience than a fresh graduate
+has), visa_or_relocation (from the posting alone, not the resume: "sponsors" | "local candidates only" | "UAE
+nationals only" | "not stated", which is right whenever the posting says nothing about visas, nationality or
+where applicants must live), missing_skills (list of short strings), must_haves (list of {{"requirement":
+short string, "met": boolean}}: only the hard requirements the posting itself states as required, such as
+years of experience, a degree, a certification, a language or local residency; "met" is whether this
+candidate's resume satisfies it; empty list if none)."""
 
 
 def parse_score(text: str) -> Match:
@@ -62,6 +68,7 @@ class Scorer:
         self.key, self.model, self.resume, self.client, self.fallback = key, model, resume, client, fallback
         self.db, self.warn, self.daily_limit, self.warn_at = db, warn, daily_limit, warn_at
         self.tokens = 0  # logged per run so cost/quota use is visible
+        self.streak: Counter = Counter()  # failed requests in a row, per model
 
     def used_today(self, model: str) -> int:
         return self.db.usage(f"gemini:{model}", today()) if self.db else 0
@@ -98,12 +105,17 @@ class Scorer:
             if self.used_today(model) >= limit:  # checked before the pause: no Actions minutes wasted
                 log.warning("%s skipped on %s: daily limit %d reached", what, model, limit)
                 continue
+            if self.streak[model] >= MAX_STREAK:
+                continue  # on 10 Dec 2026 waiting out every retry took five runs past their 15 minutes
             time.sleep(PACE)
             try:
-                return parse(self._call(prompt, model, **call))
+                reply = self._call(prompt, model, **call)
+                self.streak[model] = 0
+                return parse(reply)
             except (httpx.HTTPError, ValidationError, KeyError, IndexError, ValueError) as e:
                 status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else ""
                 log.warning("%s failed (try %d, %s): %s %s", what, attempt, model, type(e).__name__, status)
+                self.streak[model] += isinstance(e, httpx.HTTPError)
                 time.sleep(15 if attempt == 1 else 5)
         return None
 

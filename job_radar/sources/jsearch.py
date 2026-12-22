@@ -10,6 +10,13 @@ log = logging.getLogger(__name__)
 URL = "https://jsearch.p.rapidapi.com/search-v2"  # API v5; the old /search path no longer exists
 
 
+def quota_period(cfg: Config) -> str:
+    """First day of the current quota month. The plan renews on its own day, so counting from the 1st would stop
+    calls while there is quota left, or keep calling when there is none."""
+    day = cfg.jsearch.renews_on_day
+    return (datetime.now(timezone.utc) - timedelta(days=day - 1)).strftime("%Y-%m-") + f"{day:02d}"
+
+
 class JSearch:
     """RapidAPI JSearch, free plan (hard monthly cap). Every request is counted in SQLite."""
 
@@ -31,13 +38,13 @@ class JSearch:
         if not self._due():
             log.info("jsearch: not due yet, skipping")
             return []
-        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        period = quota_period(self.cfg)
         jobs = []
         for q in c.queries:
-            if self.db.usage(self.name, month) >= c.monthly_limit:
+            if self.db.usage(self.name, period) >= c.monthly_limit:
                 log.warning("jsearch: monthly limit %d reached, not calling", c.monthly_limit)
                 break
-            used = self.db.add_usage(self.name, month)  # count before calling: failed calls may be billed too
+            used = self.db.add_usage(self.name, period)  # count before calling: failed calls may be billed too
             try:
                 data = get_json(
                     self.client, URL, retry=False,  # a retry would burn quota unseen by the counter
@@ -50,9 +57,9 @@ class JSearch:
                 self.errors += 1
                 log.warning("jsearch query %r failed: %s", q.query, e)
                 continue
-            if used >= c.warn_at and self.db.get_meta("jsearch:warned") != month:
-                self.warn(f"⚠️ JSearch quota: {used}/200 requests used in {month} (stops at {c.monthly_limit}).")
-                self.db.set_meta("jsearch:warned", month)
+            if used >= c.warn_at and self.db.get_meta("jsearch:warned") != period:
+                self.warn(f"⚠️ JSearch quota: {used}/200 requests used since {period} (stops at {c.monthly_limit}).")
+                self.db.set_meta("jsearch:warned", period)
             for j in data["data"]["jobs"]:  # v5: {"data": {"jobs": [...], "cursor": ...}}
                 if url := self._link(j):
                     jobs.append(self._job(j, url))

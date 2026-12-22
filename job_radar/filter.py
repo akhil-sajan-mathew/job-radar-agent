@@ -11,8 +11,12 @@ _PREFERRED = re.compile(r"\s*(?:of\s+\w+\s+)?(?:experience\s+)?(?:is\s+)?(?:pref
 
 # Alert emails only have a title, so the experience check is blind: demand a fresher signal instead
 _FRESHER = re.compile(
-    r"\b(graduate|intern|internship|trainee|fresher|freshers|junior|jr|entry|associate|apprentice|campus)\b", re.I
-)
+    r"\b(?:graduates?|intern(?:s|ships?)?|trainees?|freshers?|junior|jr|entry[- ]?level|associate|campus"
+    r"|apprentice(?:s|ships?)?|new grad|early (?:career|talent)|university"
+    r"|(?:sde|engineer|developer|analyst|specialist)\W{0,3}(?:i|1))\b", re.I)
+# These also excuse a seniority word in the title: "AI Architecture Intern", "AI Engineer - Junior to Principal Level"
+_ENTRY = re.compile(r"\b(?:graduates?|intern(?:s|ships?)?|trainees?|freshers?|junior|jr|entry[- ]?level)\b", re.I)
+REPOST_DAYS = 7
 # Training institutes posing as employers: the candidate pays them
 _FEE = re.compile(r"\b(registration|training|course|enrol?ment|joining|security|program(?:me)?)\s+(fee|fees|charges?)\b"
                   r"|\bfee of\s*(rs\.?|inr|₹)", re.I)
@@ -57,6 +61,8 @@ def gate(m: Match, cfg: Config) -> str | None:
     if years and "prefer" not in exp and int(years.group(1)) > cfg.profile.experience_max_years:
         return f"model: requires {years.group(1)}+ years"
     unmet = [h.requirement for h in m.must_haves if not h.met]
+    if len(unmet) == 1 and m.score >= cfg.cover.min_score:
+        return None  # one gap in a strong match (a certificate, "1 year") is yours to judge: the alert names it
     return f"unmet must-have: {', '.join(unmet)}" if unmet else None
 
 
@@ -74,22 +80,36 @@ def min_years_required(text: str) -> int | None:
     return min(mins) if mins else None
 
 
-def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | None:
-    """Lenient pre-filter: returns why a job is dropped, or None to keep it."""
-    now = now or datetime.now(timezone.utc)
-    title = job.title.lower()
-    if any(k.lower() in title for k in cfg.filters.exclude_keywords):
+def _words(title: str) -> str:
+    return title.lower().replace("_", " ")  # "Software Engineer_Full_Stack": \b sees no word end at an underscore
+
+
+def listing_reject(job: Job, cfg: Config, now: datetime | None = None) -> str | None:
+    """The checks a search result already answers (title, company, age), so that sources with a description
+    budget don't spend it on jobs that are dropped anyway."""
+    title = _words(job.title)
+    if any(k.lower() in title for k in cfg.filters.exclude_keywords) or (
+            any(k.lower() in title for k in cfg.filters.seniority_keywords) and not _ENTRY.search(title)):
         return "exclude keyword in title"
     if company_key(job.company) in {company_key(c) for c in cfg.filters.exclude_companies}:
         return "excluded company"
+    now = now or datetime.now(timezone.utc)
+    if job.posted_at and now - job.posted_at > timedelta(days=cfg.filters.max_job_age_days):
+        return "too old"
+    return None
+
+
+def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | None:
+    """Lenient pre-filter: returns why a job is dropped, or None to keep it."""
+    if reason := listing_reject(job, cfg, now):
+        return reason
+    title = _words(job.title)
     if _FEE.search(job.description):
         return "asks the candidate for a fee"
     if sum(bool(p.search(f"{job.url} {job.description}")) for p in _MILL) >= 2:
         return "looks like a paid course or certificate internship"
     if job.country == "OTHER":
         return "country not AE/IN"
-    if job.posted_at and now - job.posted_at > timedelta(days=cfg.filters.max_job_age_days):
-        return "too old"
     years = min_years_required(job.description)
     if years is not None and years > cfg.profile.experience_max_years:
         return f"requires {years}+ years"
@@ -97,8 +117,11 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
     wanted = cfg.filters.include_keywords + cfg.profile.target_roles
     if not any(re.search(r"\b" + re.escape(k.lower()) + r"s?\b", haystack) for k in wanted):  # whole words
         return "no include keyword"
+    # No description to check the experience in. An email's text is its subject, which can quote another job;
+    # a feed's own label ("Entry Level", IBM) or a range that starts at 0 (Naukri) counts.
+    signal = title if job.source.startswith("email:") else f"{title} {job.description}"
     if (cfg.filters.email_requires_fresher_title and job.title_only and job.source != "pagewatch"
-            and not _FRESHER.search(title)):  # no description to check the experience asked for
+            and years != 0 and not _FRESHER.search(signal)):
         return "title-only job without fresher signal in title"
     return None
 
@@ -108,10 +131,14 @@ DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "emirat
           "amazon", "eightfold", "oracle", "talentbrew", "phenom"}
 
 
-def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]]) -> tuple[list[Job], list[Job]]:
+def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]],
+                     recent: list[tuple[str, str, str]] | None = None) -> tuple[list[Job], list[Job]]:
     """Split jobs into (kept, duplicates): same country, same company (see company_key) and same_title
     against a known (company, title, country) or an earlier kept job. Among duplicates within the batch the
-    most direct link (company site / ATS over aggregator over email) wins."""
+    most direct link (company site / ATS over aggregator over email) wins. A posting on the employer's own
+    site is checked against `recent` alerts only: employers reuse titles for new openings ("Interns"), while
+    aggregators list the same opening again for weeks."""
+    recent = known if recent is None else recent
 
     def rank_of(j: Job) -> int:
         return 0 if j.source in DIRECT else 2 if j.source.startswith("email:") else 1
@@ -123,7 +150,8 @@ def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]]) -> tupl
     dups: list[Job] = []
     for j in sorted(jobs, key=rank_of):
         key = (j.company, j.title, j.country)
-        if any(same(key, k) for k in known) or any(same(key, (k.company, k.title, k.country)) for k in kept):
+        alerted = recent if j.source in DIRECT else known
+        if any(same(key, k) for k in alerted) or any(same(key, (k.company, k.title, k.country)) for k in kept):
             dups.append(j)
         else:
             kept.append(j)

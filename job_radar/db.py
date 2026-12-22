@@ -1,5 +1,6 @@
 import sqlite3
-from datetime import datetime, timezone
+import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import Job, Match
@@ -32,8 +33,14 @@ class Db:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.dry = dry
-        self.conn = sqlite3.connect(path)
+        self.conn = sqlite3.connect(path, check_same_thread=False)  # sources are fetched in parallel threads
+        self.lock = threading.Lock()
         self.conn.executescript(SCHEMA)
+
+    def write(self, sql: str, args: tuple) -> None:
+        with self.lock:  # two threads opening a transaction on one connection at once would fail
+            self.conn.execute(sql, args)
+            self.conn.commit()
 
     def seen(self, job_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone() is not None
@@ -41,14 +48,15 @@ class Db:
     def save(self, job: Job, status: str, reason: str = "") -> None:
         if self.dry:
             return
-        self.conn.execute(
+        self.write(
             "INSERT OR REPLACE INTO jobs VALUES (?,?,?,?,?,?,?,?,?)",
             (job.id, job.source, job.title, job.company, job.country, job.url, status, reason, now_iso()),
         )
-        self.conn.commit()
 
-    def notified(self) -> list[tuple[str, str, str]]:
-        return self.conn.execute("SELECT company, title, country FROM jobs WHERE status='notified'").fetchall()
+    def notified(self, days: int = 3650) -> list[tuple[str, str, str]]:
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        return self.conn.execute("SELECT company, title, country FROM jobs WHERE status='notified' AND first_seen>=?",
+                                 (since,)).fetchall()
 
     def get_match(self, job_id: str) -> Match | None:
         row = self.conn.execute("SELECT match FROM scores WHERE id=?", (job_id,)).fetchone()
@@ -57,15 +65,13 @@ class Db:
     def save_match(self, job_id: str, match: Match) -> None:
         if self.dry:
             return
-        self.conn.execute("INSERT OR REPLACE INTO scores VALUES (?,?,?)", (job_id, match.model_dump_json(), now_iso()))
-        self.conn.commit()
+        self.write("INSERT OR REPLACE INTO scores VALUES (?,?,?)", (job_id, match.model_dump_json(), now_iso()))
 
     def save_posting(self, job: Job) -> None:
         """Kept for alerted jobs only, so /cover can work on a job from an earlier run."""
         if self.dry:
             return
-        self.conn.execute("INSERT OR REPLACE INTO postings VALUES (?,?,?)", (job.id, job.location, job.description))
-        self.conn.commit()
+        self.write("INSERT OR REPLACE INTO postings VALUES (?,?,?)", (job.id, job.location, job.description))
 
     def find_job(self, ref: str) -> tuple[Job, str, str] | None:
         """(job, status, reason) for the newest job whose id starts with `ref` (the #ref shown in alerts)."""
@@ -91,8 +97,7 @@ class Db:
     def save_note(self, job_id: str, note: str) -> None:
         if self.dry:
             return
-        self.conn.execute("INSERT OR REPLACE INTO notes VALUES (?,?,?)", (job_id, note, now_iso()))
-        self.conn.commit()
+        self.write("INSERT OR REPLACE INTO notes VALUES (?,?,?)", (job_id, note, now_iso()))
 
     def email_seen(self, message_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM emails WHERE message_id=?", (message_id,)).fetchone() is not None
@@ -100,8 +105,7 @@ class Db:
     def mark_email(self, message_id: str) -> None:
         if self.dry:
             return
-        self.conn.execute("INSERT OR IGNORE INTO emails VALUES (?,?)", (message_id, now_iso()))
-        self.conn.commit()
+        self.write("INSERT OR IGNORE INTO emails VALUES (?,?)", (message_id, now_iso()))
 
     def usage(self, source: str, month: str) -> int:
         row = self.conn.execute(
@@ -110,12 +114,11 @@ class Db:
         return row[0] if row else 0
 
     def add_usage(self, source: str, month: str, n: int = 1) -> int:
-        self.conn.execute(
+        self.write(
             "INSERT INTO api_usage VALUES (?,?,?) "
             "ON CONFLICT(source, month) DO UPDATE SET count = count + excluded.count",
             (source, month, n),
         )
-        self.conn.commit()
         return self.usage(source, month)
 
     def get_meta(self, key: str) -> str | None:
@@ -125,8 +128,7 @@ class Db:
     def set_meta(self, key: str, value: str) -> None:
         if self.dry:
             return
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
-        self.conn.commit()
+        self.write("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
 
     def record_health(self, source: str, ok: bool) -> int:
         """Track consecutive failing runs; returns the current streak."""

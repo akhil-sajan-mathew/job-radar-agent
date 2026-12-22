@@ -14,14 +14,18 @@ locations:
     cities: ["Kochi", "Bangalore", "Hyderabad", "Chennai", "Remote India"]
 
 filters:
-  include_keywords: ["engineer", "developer", "graduate", "trainee", "associate", "junior", "fresher", "intern", "internship"]
-  exclude_keywords: ["senior", "sr.", "sr ", "lead", "principal", "staff", "manager", "architect", "head of",
-                     "f&a", "customer care", "moderation",   # non-tech "Associate" roles (Genpact)
+  include_keywords: ["engineer", "developer", "graduate", "trainee", "associate", "junior", "fresher", "intern", "internship",
+                     "software engineering", "sde", "programmer"]   # "Analyst I Software Engineering" (DXC), "SDE - I"
+  exclude_keywords: ["f&a", "customer care", "moderation",   # non-tech "Associate" roles (Genpact)
                      "uae national", "(uaen)", "emirati"]    # Emiratisation roles (ADNOC, G42) you can't apply to
+  # dropped too, unless the title also says intern, junior, graduate, trainee, fresher or entry level:
+  # "AI Architecture Intern" and "AI Engineer - Junior to Principal Level" stay in
+  seniority_keywords: ["senior", "sr.", "sr ", "lead", "principal", "staff", "manager", "mgr", "architect", "head of",
+                       "director", "vice president", "chief"]
   exclude_companies: ["We-intern"]     # training institutes that charge candidates; case, spaces, Pvt/Ltd ignored
   max_job_age_days: 2               # LinkedIn/Naukri alert jobs use the listing's own date, not the email's
   email_requires_fresher_title: true   # jobs with no real description (alert emails, refused Workday pages) need
-                                       # graduate/intern/junior/etc. in the title
+                                       # graduate/intern/junior/etc. in the title, or a stated "0 to N years"
 
 scoring:                         # Gemini via GEMINI_API_KEY; without the key everything that passes the filter is sent
   model: "gemini-3.1-flash-lite"
@@ -48,21 +52,26 @@ companies:                       # ATS board tokens; add more over time
   greenhouse: [celonis, hackerrank, agoda, enterpret, reltio, karya, yipitdatajobs, point72, audiomob, vaticlabs,
                # big employers with India/UAE openings, checked 2026-12-04
                careem, databricks, stripe, rubrik, mongodb, twilio, okta, groww, gitlab, coinbase, airbnb, elastic,
-               druva, inmobi, anthropic, zscaler, datadog]
+               druva, inmobi, anthropic, zscaler, datadog,
+               # UAE employers, checked 2026-12-22 (about 70, 55 and 15 UAE openings; Bybit and Tamara hire interns there)
+               bybit, binance, tamara]
   lever: [brillio-2, hevodata, netomi, fampay, cin7, ifm-us, cred, meesho, zeta, paytm, nium]
-  ashby: [opengov, handshake, uipath, bureau, parspec, brainco, mexdigital, harmattan-ai, sarvam, openai, cohere]
-  smartrecruiters: ["EtihadAirways5", "BoschGroup", "Freshworks", "WesternDigital", "Experian"]   # jobs.smartrecruiters.com/<company>
-  workable: []                   # apply.workable.com/<account>
+  ashby: [opengov, handshake, uipath, bureau, parspec, brainco, harmattan-ai, sarvam, openai, cohere, ziina]
+  smartrecruiters: ["EtihadAirways5", "DeliveryHero", "masdar", "Nagarro1",   # jobs.smartrecruiters.com/<company>
+                    "BoschGroup", "Freshworks", "WesternDigital", "Experian", "NielsenIQ"]   # DeliveryHero = talabat
+  workable: [optasia, marcura, bayutdubizzle, gsstech-group]   # apply.workable.com/<account>; all four in the UAE
 
 # Workday career sites. Most (PwC, GE HealthCare, BlackRock, NVIDIA, RTX, ...) answer 429 from Cloudflare's bot
 # protection to Python clients (tested 2026-11-26), so only sites checked to answer go here. Genpact answers
 # (tested 2026-12-02) but rate-limits bursts; a run makes a few list requests plus one per new posting.
 workday:
   - {company: "Genpact", url: "https://genpact.wd108.myworkdayjobs.com/External_Careers", country: "India"}
-  - {company: "Deutsche Bank", url: "https://db.wd3.myworkdayjobs.com/DBWebsite", country: "India"}
-  # DXC answers (tested 2026-12-07); its fresh-graduate roles in Dubai were missed before this was added
-  - {company: "DXC Technology", url: "https://dxctechnology.wd1.myworkdayjobs.com/DXCJobs", country: "United Arab Emirates"}
-  - {company: "DXC Technology", url: "https://dxctechnology.wd1.myworkdayjobs.com/DXCJobs", country: "India"}
+  # DXC refuses about 6 runs in 7 from GitHub's servers, still often enough for its fresh-graduate roles in Dubai.
+  # Deutsche Bank refused all 46 runs checked on 2026-12-22, so it was removed.
+  - {company: "DXC Technology", url: "https://dxctechnology.wd1.myworkdayjobs.com/DXCJobs",
+     country: "United Arab Emirates", often_blocked: true}
+  - {company: "DXC Technology", url: "https://dxctechnology.wd1.myworkdayjobs.com/DXCJobs",
+     country: "India", often_blocked: true}
 
 # Big-company career sites by platform (checked 2026-12-04). Each looks at UAE and India only, takes postings
 # from the last 3 days, and fetches the full description for at most 8 new postings per site per run.
@@ -115,6 +124,7 @@ jsearch:
   date_posted: "3days"
   job_requirements: ""           # optional JSearch experience filter; "no_experience,under_3_years_experience" left only 1 of ~28 jobs
   blocked_publishers: ["jobleads", "trabajo", "talent.com"]   # paywalled or Arabic-only; another link is used, else Google's
-  min_hours_between_runs: 10     # hourly workflow, but JSearch fires ~twice a day
-  monthly_limit: 180             # stop calling at this many requests per month
-  warn_at: 150                   # one Telegram warning per month at this count
+  min_hours_between_runs: 11     # with a run every 2 hours that is twice a day: 6 requests, 186 in a long month
+  monthly_limit: 190             # stop calling at this many requests per month; the free plan's own limit is 200
+  renews_on_day: 22              # when the plan's month restarts (from its x-ratelimit-requests-reset header)
+  warn_at: 188                   # one Telegram warning per month at this count

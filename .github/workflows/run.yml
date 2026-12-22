@@ -21,7 +21,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20   # the Run step stops at 12, which leaves time to save the state
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,11 +31,17 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Restore state from the state branch
+        id: restore
         run: |
           mkdir -p data
-          git fetch origin state && git show origin/state:state.db > data/state.db || echo "no state yet"
+          # 2 means there is no state branch yet. Any other failure stops the run: without its history it would
+          # alert every job again and then save that empty history over the real one.
+          code=0; git ls-remote --exit-code --heads origin state > /dev/null || code=$?
+          if [ "$code" = 0 ]; then git fetch -q origin state; git show origin/state:state.db > data/state.db
+          elif [ "$code" = 2 ]; then echo "no state yet"; else exit "$code"; fi
 
       - name: Run
+        timeout-minutes: 12
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -54,9 +60,11 @@ jobs:
           python -m job_radar.main
 
       - name: Save state to the state branch
-        if: success()
+        if: always() && steps.restore.outcome == 'success'   # a run cut short has sent alerts too
         run: |
-          mkdir /tmp/state && cp data/state.db /tmp/state/state.db && cd /tmp/state
+          mkdir /tmp/state   # copied through SQLite, which undoes a write that was cut short
+          python -c "import sqlite3; sqlite3.connect('data/state.db').backup(sqlite3.connect('/tmp/state/state.db'))"
+          cd /tmp/state
           git init -q -b state
           git config user.name "job-radar" && git config user.email "job-radar@users.noreply.github.com"
           git add state.db && git commit -qm "state $(date -u +%FT%TZ)"

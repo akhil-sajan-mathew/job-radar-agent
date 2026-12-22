@@ -2,12 +2,14 @@ import argparse
 import logging
 import os
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from .commands import answer, fetch_commands
 from .config import Config, load_config
 from .cover import write_note
 from .db import Db, now_iso
-from .filter import fuzzy_duplicates, gate, reject_reason
+from .filter import REPOST_DAYS, fuzzy_duplicates, gate, listing_reject, reject_reason
 from .notify import NL, Notifier, rank
 from .scorer import Scorer
 from .sources.adzuna import Adzuna
@@ -36,11 +38,12 @@ HEALTH_WARN_STREAK = 3
 
 def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = None) -> list:
     """Sources whose keys are available (ATS boards need none). `only` forces a single source."""
+    unwanted = partial(listing_reject, cfg=cfg)
     sources = [
         Greenhouse(cfg.companies.greenhouse, client),
         Lever(cfg.companies.lever, client),
         Ashby(cfg.companies.ashby, client),
-        SmartRecruiters(cfg.companies.smartrecruiters, client),
+        SmartRecruiters(cfg.companies.smartrecruiters, client, db, unwanted),
         Workable(cfg.companies.workable, client),
     ]
     if cfg.jobspy.enabled:
@@ -52,15 +55,15 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
     if cfg.portals.amazon:
         sources.append(Amazon(client))
     if cfg.workday:
-        sources.append(Workday(cfg.workday, client, db))
+        sources.append(Workday(cfg.workday, client, db, unwanted))
     if cfg.eightfold:
-        sources.append(Eightfold(cfg.eightfold, client, db))
+        sources.append(Eightfold(cfg.eightfold, client, db, unwanted))
     if cfg.oracle:
-        sources.append(OracleHCM(cfg.oracle, client, db))
+        sources.append(OracleHCM(cfg.oracle, client, db, unwanted))
     if cfg.talentbrew:
-        sources.append(TalentBrew(cfg.talentbrew, client, db))
+        sources.append(TalentBrew(cfg.talentbrew, client, db, unwanted))
     if cfg.phenom:
-        sources.append(Phenom(cfg.phenom, client, db))
+        sources.append(Phenom(cfg.phenom, client, db, unwanted))
     if cfg.page_watch:
         sources.append(PageWatcher(cfg.page_watch, client, db))
     if env.get("ADZUNA_APP_ID") and env.get("ADZUNA_APP_KEY"):
@@ -78,6 +81,15 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
     return [s for s in sources if only in (None, s.name)]
 
 
+def fetch(src) -> list:
+    try:
+        return src.fetch()
+    except Exception as e:  # one broken source never stops the run
+        log.error("%s failed: %s", src.name, e)
+        src.errors = 1
+        return []
+
+
 def run(cfg: Config, env, db: Db, notifier: Notifier, client, dry: bool = False, only: str | None = None,
         scorer: Scorer | None = None) -> Counter:
     stats: Counter = Counter()
@@ -87,12 +99,10 @@ def run(cfg: Config, env, db: Db, notifier: Notifier, client, dry: bool = False,
         for text in fetch_commands(client, notifier.token, notifier.chat_id, db):
             answer(text, cfg, db, scorer, notifier)
             stats["commands"] += 1
-    for src in build_sources(cfg, env, client, db, notifier.send, only):
-        try:
-            jobs = src.fetch()
-        except Exception as e:  # one broken source never stops the run
-            log.error("%s failed: %s", src.name, e)
-            jobs, src.errors = [], 1
+    sources = build_sources(cfg, env, client, db, notifier.send, only)
+    with ThreadPoolExecutor(max(1, len(sources))) as pool:  # each source paces its own sites, so none is hit faster
+        fetched = list(pool.map(fetch, sources))
+    for src, jobs in zip(sources, fetched, strict=True):
         stats[f"fetched:{src.name}"] += len(jobs)
         if src.name != "jsearch" or jobs or src.errors:  # a skipped (not due) JSearch isn't a health signal
             streak = db.record_health(src.name, src.errors == 0)
@@ -115,7 +125,7 @@ def run(cfg: Config, env, db: Db, notifier: Notifier, client, dry: bool = False,
             if job.flags:
                 stats["flagged"] += 1
                 log.warning("posting guard: %r at %s: %s", job.title, job.company, "; ".join(job.flags))
-    to_notify, dups = fuzzy_duplicates(to_notify, db.notified())
+    to_notify, dups = fuzzy_duplicates(to_notify, db.notified(), db.notified(REPOST_DAYS))
     for job in dups:
         db.save(job, "duplicate", "same company/title/country already seen on another source")
         stats["duplicate"] += 1

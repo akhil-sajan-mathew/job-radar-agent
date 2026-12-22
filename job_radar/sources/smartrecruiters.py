@@ -1,41 +1,53 @@
 import logging
+from datetime import datetime, timedelta, timezone
 
-from ..models import make_job, parse_dt
-from .base import get_json
+from ..models import parse_dt
+from .base import Details, get_json
 
 log = logging.getLogger(__name__)
-MAX_PAGES = 5
+API = "https://api.smartrecruiters.com/v1/companies"
+COUNTRIES = ["ae", "in"]  # UAE first
+MAX_AGE_DAYS = 3
+MAX_DETAILS = 8  # description requests per company per run
+SECTIONS = ("jobDescription", "qualifications", "additionalInformation")  # companyDescription is boilerplate
 
 
 class SmartRecruiters:
-    """Public Posting API (no key). The list endpoint has no description, so only the
-    experience-level label is searchable; shortcut: fetch /postings/{id} if that proves too thin."""
+    """Public Posting API (no key). The list is newest first and has no description, so one more request per
+    new posting fetches it. shortcut: one page of 100 per country; Bosch, the busiest, posts ~40 in two days."""
 
     name = "smartrecruiters"
 
-    def __init__(self, tokens: list[str], client):
-        self.tokens, self.client, self.errors = tokens, client, 0
+    def __init__(self, tokens: list[str], client, db, unwanted=lambda job: None):
+        self.tokens, self.client, self.db, self.unwanted, self.errors = tokens, client, db, unwanted, 0
 
     def fetch(self):
         jobs = []
+        cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_AGE_DAYS)
         for token in self.tokens:
-            try:
-                offset = 0
-                for _ in range(MAX_PAGES):
-                    data = get_json(self.client, f"https://api.smartrecruiters.com/v1/companies/{token}/postings",
-                                    params={"limit": 100, "offset": offset})
+            details = Details(self.db, MAX_DETAILS, self.unwanted)
+            for country in COUNTRIES:
+                try:
+                    data = get_json(self.client, f"{API}/{token}/postings", params={"limit": 100, "country": country})
                     for j in data["content"]:
-                        level = (j.get("experienceLevel") or {}).get("label", "")
-                        loc = j.get("location") or {}
-                        jobs.append(make_job(
-                            self.name, f"{token}/{j['id']}", j["name"], (j.get("company") or {}).get("name", token),
-                            ", ".join(x for x in loc.get("fullLocation", "").split(", ") if x), f"https://jobs.smartrecruiters.com/{token}/{j['id']}",
-                            f"Experience level: {level}", parse_dt(j.get("releasedDate")), remote=loc.get("remote"),
-                        ))
-                    offset += len(data["content"])
-                    if not data["content"] or offset >= data.get("totalFound", 0):
-                        break
-            except Exception as e:
-                self.errors += 1
-                log.warning("smartrecruiters/%s failed: %s", token, e)
+                        when, loc = parse_dt(j.get("releasedDate")), j.get("location") or {}
+                        if when and when < cutoff:
+                            break
+                        job = details.fill(
+                            lambda token=token, j=j: {"description": self.description(token, j)},
+                            source=self.name, source_id=f"{token}/{j['id']}", title=j["name"],
+                            company=(j.get("company") or {}).get("name", token),
+                            location=", ".join(x for x in loc.get("fullLocation", "").split(", ") if x),
+                            url=f"https://jobs.smartrecruiters.com/{token}/{j['id']}", posted_at=when,
+                            remote=loc.get("remote"))
+                        if job:
+                            jobs.append(job)
+                except Exception as e:
+                    self.errors += 1
+                    log.warning("smartrecruiters/%s/%s failed: %s", token, country, e)
         return jobs
+
+    def description(self, token, j):
+        sections = get_json(self.client, f"{API}/{token}/postings/{j['id']}")["jobAd"]["sections"]
+        level = (j.get("experienceLevel") or {}).get("label", "")
+        return " ".join([f"Experience level: {level}."] + [(sections.get(s) or {}).get("text") or "" for s in SECTIONS])

@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from ..models import make_job, parse_dt, strip_html
+from ..models import make_job, parse_dt
 from .base import get_json
 
 log = logging.getLogger(__name__)
@@ -29,14 +29,14 @@ class Workday:
     """Workday career sites through the JSON API their own pages call (/wday/cxs/{tenant}/{site}).
     Undocumented, and many Workday sites block non-browser clients outright, so add only sites
     that were checked to answer. Lists newest first, keeps the last `max_age_days`, and fetches the
-    full description only for postings not seen before: at most MAX_DETAILS a run (the rest wait for
-    the next run). Once the site refuses a description request (429), the remaining new postings this
-    run go out title-only, like alert-email jobs, rather than being held back."""
+    full description only for postings not seen before and not `unwanted` (filter.listing_reject): at most
+    MAX_DETAILS a run (the rest wait for the next run). Once the site refuses a description request (429), the
+    remaining new postings this run go out title-only, like alert-email jobs, rather than being held back."""
 
     name = "workday"
 
-    def __init__(self, sites, client, db):
-        self.sites, self.client, self.db, self.errors = sites, client, db, 0
+    def __init__(self, sites, client, db, unwanted=lambda job: None):
+        self.sites, self.client, self.db, self.unwanted, self.errors = sites, client, db, unwanted, 0
 
     def call(self, url: str, **kwargs):
         time.sleep(EXTRA_PACE)
@@ -48,7 +48,7 @@ class Workday:
             try:
                 jobs += self.fetch_site(site)
             except Exception as e:
-                self.errors += 1
+                self.errors += not site.often_blocked  # an expected refusal mustn't hide the others' real failures
                 log.warning("workday/%s failed: %s", site.company, e)
         return jobs
 
@@ -98,8 +98,8 @@ class Workday:
         args = ["workday", f"{site.company}{path}", p["title"], site.company, p.get("locationsText", ""), url]
         job = make_job(*args, "", posted)  # country read from the raw text, which names it
         job = job.model_copy(update={"location": office or job.location})
-        if self.db.seen(job.id):
-            return job  # already handled; the pipeline drops it, so skip the description request
+        if self.db.seen(job.id) or self.unwanted(job):
+            return job  # the pipeline drops it, so skip the description request
         if self.refused:
             return job
         if self.budget <= 0:
@@ -115,4 +115,4 @@ class Workday:
         country = (info.get("country") or {}).get("descriptor", "")
         args[4] = place if not country or country in place else f"{place}, {country}"
         args[5] = info.get("externalUrl") or url
-        return make_job(*args, strip_html(info.get("jobDescription")), parse_dt(info.get("startDate")) or posted)
+        return make_job(*args, info.get("jobDescription"), parse_dt(info.get("startDate")) or posted)

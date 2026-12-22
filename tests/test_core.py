@@ -13,6 +13,8 @@ from job_radar.notify import format_job, rank
     ("Dubai - United Arab Emirates", "AE"), ("UAE", "AE"), ("Abu Dhabi", "AE"),
     ("Bengaluru, Karnataka", "IN"), ("Remote India", "IN"), ("Pune", "IN"),
     ("Remote", "OTHER"), ("London", "OTHER"), ("", "OTHER"),
+    ("Kottayam", "IN"), ("Cochin", "IN"), ("Hyderābād", "IN"), ("Lucknow", "IN"), ("Surat", "IN"), ("Pune, IND", "IN"),
+    ("Surat Thani, Thailand", "OTHER"), ("Indiana", "OTHER"), ("Goalpara", "OTHER"),
 ])
 def test_country(loc, want):
     assert country_from_location(loc) == want
@@ -51,7 +53,7 @@ def test_filter(cfg):
 def test_job_id_stable_and_html_stripped():
     assert job().id == job().id and job().id != job(source_id="2").id
     assert strip_html("&lt;p&gt;Hi&nbsp;<b>there</b>&lt;/p&gt;") == "Hi there"
-    assert len(job(description="a" * 9000).description) == 6000
+    assert len(job(description="a" * 20000).description) == 15000
 
 
 def test_db_seen_usage_and_dry(tmp_path):
@@ -145,6 +147,16 @@ def test_fuzzy_dedupe_prefers_direct_link_and_skips_already_notified():
     assert kept == [] and dups == [agg]
 
 
+def test_an_employers_new_opening_may_reuse_an_old_title():
+    from job_radar.filter import fuzzy_duplicates
+    alerted = [("Genpact", "Interns", "IN")]  # weeks ago, so not among the recent ones
+    own = job(source="workday", company="Genpact", title="Interns", location="Noida")
+    aggregator = job(source_id="2", source="jsearch", company="Genpact", title="Interns", location="Noida")
+    assert fuzzy_duplicates([own], alerted, recent=[]) == ([own], [])
+    assert fuzzy_duplicates([own], alerted, recent=alerted) == ([], [own])
+    assert fuzzy_duplicates([aggregator], alerted, recent=[]) == ([], [aggregator])  # they relist for weeks
+
+
 def test_gate_drops_what_the_model_says_a_fresher_cannot_meet(cfg):
     from job_radar.filter import gate
     from job_radar.models import Match, MustHave
@@ -154,8 +166,17 @@ def test_gate_drops_what_the_model_says_a_fresher_cannot_meet(cfg):
     assert gate(ok.model_copy(update={"experience_required": "3-5 years"}), cfg) == "model: requires 3+ years"
     assert gate(ok.model_copy(update={"experience_required": "0-1 years"}), cfg) is None
     assert gate(ok.model_copy(update={"experience_required": "2+ years preferred"}), cfg) is None
-    must = [MustHave(requirement="B.Tech", met=True), MustHave(requirement="AWS certification", met=False)]
-    assert gate(ok.model_copy(update={"must_haves": must}), cfg) == "unmet must-have: AWS certification"
+    aws, visa = (MustHave(requirement=r, met=False) for r in ("AWS certification", "UAE residence visa"))
+    must = [MustHave(requirement="B.Tech", met=True), aws]
+    weak = ok.model_copy(update={"score": 79, "must_haves": must})
+    assert gate(weak, cfg) == "unmet must-have: AWS certification"
+    strong = ok.model_copy(update={"must_haves": must})  # 85: one gap is shown in the alert, not decided for you
+    assert gate(strong, cfg) is None
+    assert gate(ok.model_copy(update={"must_haves": [aws, visa]}), cfg) == \
+        "unmet must-have: AWS certification, UAE residence visa"
+    j = job()
+    j.match = strong
+    assert "They require: AWS certification" in format_job(j) and "B.Tech" not in format_job(j)
 
 
 def test_title_only_jobs_are_capped_labelled_and_gated(cfg):
@@ -257,4 +278,61 @@ def test_jobs_without_a_description_need_a_fresher_title(cfg):
     # Workday sends titles alone when it refuses the description: "Data Engineer 4A" can't be checked for years
     assert reject_reason(job(source="workday", title="Data Engineer 4A", description=""), cfg)
     assert reject_reason(job(source="workday", title="Associate Data Engineer", description=""), cfg) is None
+    for title in ("Software Engineer I", "SDE - I", "Interns", "Graduates 2026, Engineer", "Developer 1",
+                  "Engineer_Associate_SW", "Analyst I Software Engineering"):
+        assert reject_reason(job(source="workday", title=title, description=""), cfg) is None, title
+    for title in ("Software Engineer II", "Data Entry Developer", "International Engineer"):
+        assert reject_reason(job(source="workday", title=title, description=""), cfg), title
+    # IBM's feed says the level in its short text; an email's text is its subject, which can quote another job
+    ibm = dict(title="Software Developer", description="Entry Level. A career at IBM")
+    assert reject_reason(job(source="ibm", **ibm), cfg) is None
+    assert reject_reason(job(source="email:glassdoor", **ibm), cfg)
+    # Naukri states the range in its links
+    naukri = dict(source="email:naukri", title="Backend Developer")
+    assert reject_reason(job(**naukri, description="New jobs. Experience: 0 to 5 years"), cfg) is None
+    assert reject_reason(job(**naukri, description="New jobs. Experience: 1 to 6 years"), cfg)
     assert reject_reason(job(source="pagewatch", title="Careers page changed", description="engineer"), cfg) is None
+
+
+@pytest.mark.parametrize("title, kept", [
+    ("AI Engineer - Junior to Principal Level", True), ("AI Architecture Intern", True), ("Lead Engineer, Jr", True),
+    ("Senior Engineer", False), ("Associate Principal Engineer", False), ("ATSM Network Supply MGR Engineer", False),
+    ("Director of Engineering, Developer Tools", False), ("Intern, Content Moderation Engineer", False),
+])
+def test_seniority_words_give_way_to_an_entry_level_word(cfg, title, kept):
+    assert (reject_reason(job(title=title), cfg) is None) == kept
+
+
+def test_listing_reject_needs_no_description_or_country(cfg):
+    from job_radar.filter import listing_reject
+    # Workday says "2 Locations" until the details are read, so an unknown place is not a reason yet
+    assert listing_reject(job(location="2 Locations", description=""), cfg) is None
+    assert listing_reject(job(title="Senior Engineer", description=""), cfg)
+    assert listing_reject(job(posted_at=datetime.now(timezone.utc) - timedelta(days=5)), cfg) == "too old"
+
+
+def test_a_date_later_today_is_not_minus_hours_ago():
+    now = datetime.now(timezone.utc)
+    assert "Posted 0h ago" in format_job(job(posted_at=now + timedelta(hours=6)), now)
+
+
+def test_db_is_shared_by_parallel_sources():
+    from concurrent.futures import ThreadPoolExecutor
+    db = Db(":memory:")
+
+    def work(n):
+        for i in range(25):
+            db.add_usage("jsearch", "2026-12")
+            db.set_meta(f"{n}:{i}", "x")
+            db.seen(f"{n}:{i}")
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(work, range(8)))
+    assert db.usage("jsearch", "2026-12") == 200
+
+
+def test_recent_alerts_only(tmp_path):
+    db = Db(tmp_path / "s.db")
+    db.save(job(), "notified")
+    db.save(job(source_id="2", title="Old one"), "notified")
+    db.conn.execute("UPDATE jobs SET first_seen='2026-01-01T00:00:00+00:00' WHERE title='Old one'")
+    assert len(db.notified()) == 2 and [t for _, t, _ in db.notified(7)] == ["Software Engineer"]

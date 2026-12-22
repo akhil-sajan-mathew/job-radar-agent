@@ -8,7 +8,7 @@ from job_radar.sources.adzuna import Adzuna
 from job_radar.sources.ashby import Ashby
 from job_radar.sources.base import board_name
 from job_radar.sources.greenhouse import Greenhouse
-from job_radar.sources.jsearch import URL, JSearch
+from job_radar.sources.jsearch import URL, JSearch, quota_period
 from job_radar.sources.lever import Lever
 
 NOW = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()  # stays within max age
@@ -62,26 +62,44 @@ def test_jsearch_budget_and_schedule(cfg):
     route = respx.get(URL).respond(json=JS)
     db = Db(":memory:")
     warnings = []
-    month = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m")
+    period = quota_period(cfg)
 
     js = JSearch(cfg, "k", httpx.Client(), db, warnings.append)
     jobs = js.fetch()
-    assert route.call_count == 3 and db.usage("jsearch", month) == 3 and jobs[0].country == "AE"
+    assert route.call_count == 3 and db.usage("jsearch", period) == 3 and jobs[0].country == "AE"
     assert route.calls[0].request.url.params["date_posted"] == "3days"
     assert route.calls[0].request.url.params["language"] == "en"
     assert JSearch(cfg, "k", httpx.Client(), db, warnings.append).fetch() == []  # not due again
     assert route.call_count == 3
 
-    db.add_usage("jsearch", month, 146)  # 149 used; next call hits 150 -> one warning
+    db.add_usage("jsearch", period, 184)  # 187 used; next call hits 188 -> one warning
     JSearch(cfg, "k", httpx.Client(), db, warnings.append, force=True).fetch()
-    assert len(warnings) == 1 and "150/200" in warnings[0]
+    assert len(warnings) == 1 and "188/200" in warnings[0]
     JSearch(cfg, "k", httpx.Client(), db, warnings.append, force=True).fetch()
     assert len(warnings) == 1  # warned once per month
 
-    db.add_usage("jsearch", month, 100)  # over the 180 cap
-    before = route.call_count
+    before = route.call_count  # at the 190 cap
     JSearch(cfg, "k", httpx.Client(), db, warnings.append, force=True).fetch()
     assert route.call_count == before
+
+
+def test_jsearch_quota_month_starts_on_the_renewal_day(cfg, monkeypatch):
+    from datetime import datetime, timezone
+
+    from job_radar.sources import jsearch
+
+    def period_on(*date):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(*date, 9, tzinfo=timezone.utc)
+        monkeypatch.setattr(jsearch, "datetime", Clock)
+        return quota_period(cfg)
+    assert cfg.jsearch.renews_on_day == 22
+    assert period_on(2026, 12, 21) == "2026-11-22" and period_on(2026, 12, 22) == "2026-12-22"
+    assert period_on(2027, 1, 1) == "2026-12-22" and period_on(2027, 3, 21) == "2027-02-22"
+    cfg.jsearch.renews_on_day = 1
+    assert period_on(2027, 1, 31) == "2027-01-01"
 
 
 @respx.mock
@@ -164,3 +182,34 @@ def test_jobspy_is_optional_and_maps_rows(cfg, monkeypatch):
     [j] = JobSpy(cfg).fetch()
     assert (j.source, j.url, j.country, j.posted_at.day) == ("jobspy:linkedin", "https://linkedin.com/jobs/view/1",
                                                              "AE", 25)
+
+
+@respx.mock
+def test_sources_run_at_the_same_time_and_a_crash_stops_nothing(cfg, monkeypatch):
+    import threading
+
+    from job_radar.models import make_job
+    respx.post("https://api.telegram.org/botT/sendMessage").respond(json={"ok": True})
+    together = threading.Barrier(2, timeout=5)  # opens only if both sources are fetching at once
+
+    class Good:
+        errors = 0
+
+        def __init__(self, name):
+            self.name = name
+
+        def fetch(self):
+            together.wait()
+            title = f"Graduate Engineer {self.name}"
+            return [make_job(self.name, "1", title, "Acme", "Dubai", "http://a", "x" * 500, None)]
+
+    class Bad:
+        name, errors = "bad", 0
+
+        def fetch(self):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr("job_radar.main.build_sources", lambda *a, **k: [Good("lever"), Bad(), Good("ashby")])
+    db = Db(":memory:")
+    stats = run(cfg, {}, db, Notifier("T", "C", httpx.Client()), httpx.Client())
+    assert stats["notified"] == 2 and stats["errors"] == 1 and db.failing() == {"bad": 1}

@@ -116,6 +116,7 @@ def tailor_cv(scorer: Scorer, job: Job, limit: int) -> Cv | None:
     return cv
 
 
+# Times, not Helvetica: read as a picture, Helvetica's capital I looks like a small l ("Al/ML").
 # The built-in PDF fonts are Latin-1 only: map the common typographic characters, replace the rest
 _LATIN = str.maketrans({"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "•": "-", "…": "...",
                         "→": "->", "·": "|", " ": " "})
@@ -144,23 +145,23 @@ def _draw(cv: Cv, name: str, contact: str, size: float) -> FPDF:
 
     def heading(title: str) -> None:
         pdf.ln(1.5)
-        pdf.set_font("Helvetica", "B", size + 1.5)
+        pdf.set_font("Times", "B", size + 1.5)
         pdf.cell(0, h + 1, _t(title.upper()), **nl)
         pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
         pdf.ln(1)
 
     def para(text: str, style: str = "") -> None:
-        pdf.set_font("Helvetica", style, size)
+        pdf.set_font("Times", style, size)
         pdf.multi_cell(0, h, _t(text), **nl)
 
     def bullet(text: str) -> None:
-        pdf.set_font("Helvetica", "", size)
+        pdf.set_font("Times", "", size)
         pdf.set_x(pdf.l_margin + 3)
         pdf.multi_cell(0, h, _t("- " + text), **nl)
 
-    pdf.set_font("Helvetica", "B", size + 8)
+    pdf.set_font("Times", "B", size + 8)
     pdf.cell(0, h + 4, _t(name), **nl)
-    pdf.set_font("Helvetica", "", size - 0.5)
+    pdf.set_font("Times", "", size - 0.5)
     pdf.cell(0, h, _t(contact), **nl)
     heading("Summary")
     para(cv.summary)

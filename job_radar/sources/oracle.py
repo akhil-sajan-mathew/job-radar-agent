@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from ..models import parse_dt, strip_html
+from ..models import parse_dt
 from .base import Details, get_json
 
 log = logging.getLogger(__name__)
@@ -18,8 +18,8 @@ class OracleHCM:
 
     name = "oracle"
 
-    def __init__(self, sites, client, db):
-        self.sites, self.client, self.db, self.errors = sites, client, db, 0
+    def __init__(self, sites, client, db, unwanted=lambda job: None):
+        self.sites, self.client, self.db, self.unwanted, self.errors = sites, client, db, unwanted, 0
 
     def fetch(self):
         jobs = []
@@ -39,7 +39,7 @@ class OracleHCM:
                          params={"onlyData": "true", "finder": f"{finder},facetsList=LOCATIONS,limit=1"})
         ids = {f["Name"]: f["Id"] for f in first["items"][0].get("locationsFacet") or []}
         cutoff = (datetime.now(timezone.utc) - timedelta(days=MAX_AGE_DAYS)).date()
-        details, jobs = Details(self.db, MAX_DETAILS), []
+        details, jobs = Details(self.db, MAX_DETAILS, self.unwanted), []
         for country in COUNTRIES:
             if country not in ids:
                 continue  # no openings there right now
@@ -63,4 +63,4 @@ class OracleHCM:
         d = get_json(self.client, f"{api}/recruitingCEJobRequisitionDetails", params={
             "onlyData": "true", "expand": "all", "finder": f'ById;Id="{req_id}",siteNumber={site}'})["items"][0]
         parts = ("ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr")
-        return strip_html(" ".join(d[p] for p in parts if d.get(p)))
+        return " ".join(d[p] for p in parts if d.get(p))

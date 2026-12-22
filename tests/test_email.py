@@ -8,6 +8,7 @@ import respx
 
 from job_radar.db import Db
 from job_radar.main import run
+from job_radar.models import make_job
 from job_radar.notify import Notifier
 from job_radar.sources.email_alerts import EmailAlerts, parse_message
 
@@ -177,3 +178,60 @@ def test_linkedin_jobs_get_the_listings_real_age():
     page.respond(429)  # refused: no date, and no more lookups this run
     aged = EmailAlerts("u", "p", db, httpx.Client())._linkedin_ages(jobs)
     assert [j.posted_at for j in aged] == [None, None] and page.call_count == 2
+
+
+def card(url, *chunks):
+    return f'<a href="{url}">' + "".join(f"<div><span>{c}</span></div>" for c in chunks) + "</a>"
+
+
+def test_bayt_cards():
+    url = "https://www.bayt.com/en/uae/jobs/web-developer-{}/?utm_source=x&userToken=SECRET"
+    html = (card(url.format(5551), "Web Developer", "Acme LLC", "Dubai", "•", "UAE", "Yesterday", "•", "Easy Apply")
+            + card(url.format(5552), "Graduate Engineer", "Beta", "Riyadh", "•", "Saudi Arabia", "30+ days ago", "•")
+            + card("https://www.bayt.com/en/uae/jobs/", "See all jobs"))
+    sender = "=?utf-8?B?QmF5dC5jb20=?= <a@email.bayt.com>"
+    dubai, riyadh = parse_message(msg(sender, "Jobs in UAE", html), "<x>")
+    assert (dubai.title, dubai.company, dubai.location) == ("Web Developer", "Acme LLC", "Dubai, UAE")
+    assert dubai.url == "https://www.bayt.com/en/uae/jobs/web-developer-5551/"  # no login token
+    assert dubai.posted_at.day == 19 and riyadh.posted_at.month == 9  # the email is from 20 Oct
+    assert riyadh.country == "OTHER"  # the card names the country, so the subject's "UAE" doesn't count
+    (fallback,) = parse_message(msg(sender, "Hi", "<a href='https://www.bayt.com/x?jwt=S'>a</a>"), "<x>")
+    assert fallback.company == "Bayt.com" and fallback.url == "https://www.bayt.com/x"
+
+
+def test_naukrigulf_cards_behind_a_login_redirect():
+    from urllib.parse import quote
+    path = "/junior-developer-jobs-in-dubai-uae-in-acme-0-to-1-years-n-cd-10050399-jid-181026500408"
+    login = "https://www.naukrigulf.com/nglogin/user/mailerLogin?conmailer=SECRET&rUrl=" + quote(
+        f"https://www.naukrigulf.com{path}?utm_medium=email", safe="")
+    url = "https://ccs-tracking.naukrigulf.com?data=SECRET&redirect=" + quote(login, safe="")
+    more = "https://ccs-tracking.naukrigulf.com?redirect=" + quote("https://www.naukrigulf.com/jobseeker/recojobs")
+    html = (card(url, "Junior Developer", "Acme", "0 - 1 Years", "Dubai - United Arab Emirates", "Easy Apply", "2d")
+            + card(more, "View all jobs"))
+    (j,) = parse_message(msg("Naukrigulf <a@naukrigulf.com>", "Your daily job matches", html), "<x>")
+    assert (j.title, j.company, j.country) == ("Junior Developer", "Acme", "AE")
+    assert j.url == f"https://www.naukrigulf.com{path}"
+    assert j.posted_at.day == 18 and "0 to 1 years" in j.description
+
+
+def test_unrecognised_places_on_india_only_boards_are_india():
+    glassdoor = "https://www.glassdoor.{}/partner/jobListing.htm?jobListingId=77"
+    html = card(glassdoor.format("co.in"), "Acme", "AI Intern", "Remote")
+    assert parse_message(msg("Glassdoor <a@glassdoor.com>", "New jobs", html), "<x>")[0].country == "IN"
+    html = card(glassdoor.format("com"), "Acme", "AI Intern", "Remote")
+    assert parse_message(msg("Glassdoor <a@glassdoor.com>", "New jobs", html), "<x>")[0].country == "OTHER"
+
+
+def test_linkedin_links_carry_no_login_token():
+    link = "https://www.linkedin.com/comm/jobs/view/44/?midToken=A&otpToken=SECRET"
+    html = card(link, "AI Intern", "Acme · Pune") + card(link.replace("44", "45"), "Jobs similar to", "Dev at Acme")
+    (j,) = parse_message(msg(html=html), "<x>")
+    assert j.url == "https://www.linkedin.com/jobs/view/44/"  # opens without a sign-in
+    old = make_job("email:linkedin", "www.linkedin.com/comm/jobs/view/44", "", "", "Pune", "", "", None)
+    assert j.id == old.id  # or every job already seen would come back
+
+
+def test_a_broken_header_does_not_lose_the_email():
+    for bad in ("=?utf-8?B?!!!notbase64?=", "=?x-unknown?Q?abc?=", "=?utf-8?Q?=FF=FE?="):
+        raw = f"From: {bad} <jobs@naukri.com>\nSubject: {bad}\nContent-Type: text/html\n\n<a href='https://naukri.com/x'>x</a>"
+        assert len(parse_message(email.message_from_string(raw), "<x>")) == 1

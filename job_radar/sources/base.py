@@ -34,18 +34,19 @@ def get_json(client: httpx.Client, url: str, retry: bool = True, method: str = "
 
 class Details:
     """Second request for the full description of postings whose search results have none. Only for
-    postings not seen before, at most `cap` a run (the rest are left out and come back next run); after
-    the first failure the rest go out title-only, like alert-email jobs, rather than being held back."""
+    postings not seen before and not `unwanted` (filter.listing_reject), at most `cap` a run (the rest are left
+    out and come back next run); after the first failure the rest go out title-only, like alert-email jobs,
+    rather than being held back."""
 
-    def __init__(self, db, cap: int):
-        self.db, self.left, self.refused = db, cap, False
+    def __init__(self, db, cap: int, unwanted=lambda job: None):
+        self.db, self.left, self.refused, self.unwanted = db, cap, False, unwanted
 
     def fill(self, fetch, **job) -> Job | None:
         """`job` is make_job's arguments without the description; `fetch()` returns the fields to add or
         replace, at least `description`."""
         bare = make_job(description="", **job)
-        if self.refused or self.db.seen(bare.id):
-            return bare  # a seen posting is dropped by the pipeline, so its description is never needed
+        if self.refused or self.db.seen(bare.id) or self.unwanted(bare):
+            return bare  # the pipeline drops a seen or unwanted posting, so its description is never needed
         if self.left <= 0:
             return None
         try:

@@ -6,6 +6,7 @@ from job_radar.db import Db
 from job_radar.main import run
 from job_radar.models import Match, make_job
 from job_radar.notify import Notifier, format_job
+from job_radar.sources.jsearch import quota_period
 
 UPDATES = "https://api.telegram.org/botT/getUpdates"
 
@@ -64,10 +65,9 @@ def test_cover_reuses_saved_note_or_writes_one(cfg, monkeypatch):
 def test_status(cfg):
     db = Db(":memory:")
     db.record_health("ibm", False)
-    dt = __import__("datetime")
-    db.add_usage("jsearch", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m"), 12)  # UTC month, like the code
+    db.add_usage("jsearch", quota_period(cfg), 12)
     out = handle("/status", cfg, db, None)
-    assert "Alerts: on" in out and "JSearch: 12/180" in out and "ibm (1 runs)" in out
+    assert "Alerts: on" in out and "JSearch: 12/190" in out and "ibm (1 runs)" in out
 
 
 @respx.mock

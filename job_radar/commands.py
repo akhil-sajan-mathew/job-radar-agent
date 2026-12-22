@@ -1,13 +1,10 @@
-"""Telegram commands, read once at the start of each run with getUpdates (no server needed).
-
-shortcut: replies wait for the next scheduled run, which can be hours away; a webhook (Cloudflare Worker that
-starts the workflow) would answer in about a minute, see UPDATE_PLAN.md Step 3b.
+"""Telegram commands. The Cloudflare Worker (worker/worker.js) starts the workflow for each one, so the answer
+takes about a minute; without it (telegram.webhook: false) they are read at the start of the next run.
 Only messages from TELEGRAM_CHAT_ID are read; anything else is ignored.
 """
 import logging
 import os
 import re
-from datetime import datetime, timezone
 
 import httpx
 
@@ -17,11 +14,12 @@ from .cv import render, tailor_cv
 from .db import Db
 from .notify import NL, Notifier
 from .scorer import Scorer
+from .sources.jsearch import quota_period
 
 log = logging.getLogger(__name__)
 MAX_PER_RUN = 10  # bounds the Gemini calls a burst of /cover messages can trigger
 HELP = NL.join([
-    "Commands (answered at the next run, which can take a few hours):",
+    "Commands (answered in about a minute):",
     "/cover #ref: cover note for that job",
     "/cv #ref: one-page PDF CV tailored to that job",
     "/why #ref: the full score breakdown",
@@ -64,7 +62,8 @@ def handle(text: str, cfg: Config, db: Db, scorer: Scorer | None) -> str | tuple
     cmd, ref = (m.group(1).lower(), (m.group(2) or "").lower()) if m else ("", "")
     if cmd == "pause":
         db.set_meta("paused", "1")
-        return "⏸ Alerts paused. Jobs keep being collected and scored; /resume sends them."
+        return ("⏸ Alerts paused. Jobs keep being collected and scored; /resume sends those still at most "
+                f"{cfg.filters.max_job_age_days} days old.")
     if cmd == "resume":
         db.set_meta("paused", "")
         return "▶️ Alerts resumed."
@@ -116,13 +115,13 @@ def why(job, state: str, reason: str) -> str:
 
 
 def status(cfg: Config, db: Db, scorer: Scorer | None) -> str:
-    month = datetime.now(timezone.utc).strftime("%Y-%m")
     lines = [f"Previous run: {db.get_meta('last_run') or 'unknown'} (UTC)",
              f"Alerts: {'paused' if db.get_meta('paused') == '1' else 'on'}"]
     if scorer:
         lines += [f"Gemini {model}: {scorer.used_today(model)}/{scorer.daily_limit} today"
                   for model in (scorer.model, scorer.fallback) if model]
-    lines.append(f"JSearch: {db.usage('jsearch', month)}/{cfg.jsearch.monthly_limit} this month")
+    period = quota_period(cfg)
+    lines.append(f"JSearch: {db.usage('jsearch', period)}/{cfg.jsearch.monthly_limit} since {period}")
     failing = db.failing()
     lines.append("Failing sources: " + (", ".join(f"{s} ({n} runs)" for s, n in failing.items()) or "none"))
     return NL.join(lines)

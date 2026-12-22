@@ -25,15 +25,19 @@ Apply: https://boards.greenhouse.io/acme/jobs/123
 ```
 
 1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), big-company career sites
-   (Amazon, Microsoft, Qualcomm, NVIDIA, JPMorgan, Oracle, Optum, Genpact, IBM, Emirates and more), the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri and Glassdoor (read-only IMAP).
-   Job boards are never scraped.
+   (Amazon, Microsoft, Qualcomm, NVIDIA, JPMorgan, Oracle, Optum, Genpact, IBM, Emirates and more), the JSearch API,
+   and job-alert emails from LinkedIn, Indeed, Naukri, Glassdoor, Bayt and NaukriGulf (read-only IMAP). Sources are
+   fetched at the same time. Job boards aren't scraped, with one exception: LinkedIn's emails don't say how old a job
+   is, so its public job page is read for the date (at most 40 a run).
 2. **Dedupe.** Exact matches by job id, plus reposts: the same company and title written differently
    ("3Wheels.Ai" / "3Wheels AI", "(Fresher)", "Remote Work").
-3. **Rule filter.** Drops senior titles, other countries, old postings, postings asking for more years than you have,
-   blocked companies, and fake internships (paid courses, certificate mills, training fees).
+3. **Rule filter.** Drops senior titles (unless they also say intern, junior or graduate), other countries, old
+   postings, postings asking for more years than you have, blocked companies, and fake internships (paid courses,
+   certificate mills, training fees).
 4. **Score.** Gemini rates each remaining job 0-100 against `resume.md` and lists the posting's hard requirements.
-5. **Gate.** Whatever the score, a job is dropped if the model says it isn't fresher-friendly, needs too many years, or
-   has a requirement the resume doesn't meet. Jobs from alert emails only have a title, so their score is capped at
+5. **Gate.** Whatever the score, a job is dropped if the model says it isn't fresher-friendly or needs too many years.
+   A requirement the resume doesn't meet drops it too, except a single one in a strong match (80+): that is sent with
+   the requirement named, for you to judge. Jobs from alert emails only have a title, so their score is capped at
    70 and marked "Title only".
 6. **Send.** Telegram alerts, UAE first. Strong matches (80+) also get a fact-checked cover note.
 
@@ -55,6 +59,7 @@ Then:
 
 1. Edit `config.yaml`: target roles, skills, cities and job boards.
 2. Write `resume.md` (gitignored), with no name, phone, email or links, because this text is sent to Gemini.
+   If you hold a UAE residence visa, say so: UAE jobs are judged against it.
 3. Run the tests: `python -m pytest && python -m ruff check .`
 
 ## Keys
@@ -145,22 +150,23 @@ UAE/India tech or entry-level jobs. Each board is one request per run.
 | Source | Gives | Notes |
 |---|---|---|
 | Greenhouse, Lever, Ashby, Workable | Full description, direct link | Best quality: the posting comes straight from the company |
-| SmartRecruiters (Etihad) | Direct link, no description | Experience can't be checked before scoring |
+| SmartRecruiters (Etihad, talabat, Masdar, Bosch and more) | Direct link, full description | Public Posting API, UAE and India. Descriptions for up to 8 new postings per company per run |
 | Emirates Group | Title and location | The site's own search feed. It has no per-job links, so alerts link to the search page |
 | IBM | Entry-level and internship roles in UAE and India | An undocumented API: it may break |
 | Amazon | Tech roles in UAE and India, full description | An undocumented feed: it may break |
 | Eightfold (Microsoft, Qualcomm, NVIDIA, Micron, Vodafone, PayPal) | Direct link, full description | Undocumented search API. Descriptions for up to 8 new postings per site per run; the rest wait |
 | Oracle Cloud (JPMorgan Chase, Oracle) | Direct link, full description | Public careers REST API. Same description cap |
 | TalentBrew (Optum / UnitedHealth Group) | Direct link, full description and date from the job page | Undocumented. The list has no dates, so each new posting's page is fetched (8 per run) |
-| Workday (Genpact, Deutsche Bank, DXC) | Direct link, offices in the configured country, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
+| Workday (Genpact, DXC) | Direct link, offices in the configured country, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
 | Phenom (ADNOC) | Direct link, full description | Undocumented widget API. UAE and India, last 3 days, 8 descriptions per run. Titles marked for UAE Nationals are filtered out |
 | JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
 | Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
 | Page watcher | "Page changed" alerts | For career pages with no API |
 
 The email parsers for LinkedIn, Indeed, Naukri and Glassdoor are tested against real, anonymised emails in
-`tests/fixtures/`. For Naukrigulf, Bayt and GulfTalent the layout is a guess, so you get one alert per email (subject
-and first link) until a sample is added.
+`tests/fixtures/`, and those for Bayt and NaukriGulf against copies of their real layouts. GulfTalent's is a guess, so
+you get one alert per email (subject and first link) until a sample is added. Links are cut down to the public job
+page, because these emails' links can log the reader in.
 
 ## Quality checks
 
@@ -168,8 +174,8 @@ These come from problems found in real alerts:
 
 - **Experience:** "3+ years", "4-6 years" and similar wording is caught before scoring. The model then checks again,
   with the full posting.
-- **Must-haves:** the model lists hard requirements (years, degree, certification, language, residency). One unmet
-  requirement drops the job.
+- **Must-haves:** the model lists hard requirements (years, degree, certification, language, residency). An unmet one
+  drops the job, or is named in the alert when it is the only one and the job scores 80 or more.
 - **Fake internships:** a posting is dropped when it shows two or more of these signs: a Google Form apply link, a
   "performance-based stipend up to ...", a completion certificate plus a letter of recommendation, or "working
   professionals and career switchers can apply". Training fees and `exclude_companies` are dropped as well.
@@ -193,11 +199,11 @@ Read every note before using it. The checks stop invented facts, not bland writi
 | Service | Limit | How Job Radar stays inside it |
 |---|---|---|
 | Gemini (free tier) | About 500 requests a day and 15 a minute per model | Counts every request, pauses 4.5 s between calls, stops at the limit and warns at 450. Scores each job once |
-| JSearch (free) | 200 requests a month | Stops at 180 and warns at 150. Runs at most every 10 hours, with 3 queries |
+| JSearch (free) | 200 requests a month | Stops at 190. Twice a day, with 3 queries. Set `renews_on_day` to the day you subscribed, when the count restarts |
 | GitHub Actions | 2,000 minutes a month (private repo) | About 720 minutes at one run every 2 hours |
 
 If Gemini fails, UAE jobs are sent unscored rather than missed, and India jobs are retried next run. On the free tier
-Google may use prompts to improve its products, which is why `resume.md` has no personal details.
+Google may use prompts to improve its products, which is why `resume.md` has no name or contact details.
 
 ## Deliberately left out
 

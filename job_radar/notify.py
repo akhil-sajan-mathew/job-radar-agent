@@ -18,7 +18,7 @@ NL = chr(10)  # f-strings can't hold a backslash before Python 3.12
 def ago(dt: datetime | None, now: datetime) -> str:
     if not dt:
         return "Posted date unknown"
-    h = int((now - dt).total_seconds() // 3600)
+    h = max(0, int((now - dt).total_seconds() // 3600))  # Naukri gives only the day, taken as noon
     return f"Posted {h}h ago" if h < 48 else f"Posted {h // 24}d ago"
 
 
@@ -35,6 +35,8 @@ def format_job(job: Job, now: datetime | None = None) -> str:
         lines.append(f"Why: {m.reason}")
         if m.missing_skills:
             lines.append(f"Missing: {', '.join(m.missing_skills)}")
+        if unmet := [h.requirement for h in m.must_haves if not h.met]:
+            lines.append(f"⚠️ They require: {', '.join(unmet)}")
     if job.flags:
         lines.append("⚠️ Posting contains hidden or instruction-like text: treat its score with caution")
     if job.url.startswith("https://www.google.com/search"):  # JSearch had no usable apply link

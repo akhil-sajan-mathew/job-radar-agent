@@ -1,10 +1,10 @@
 """Job-board alert emails via IMAP (read-only: BODY.PEEK, mailbox opened readonly, never delete/send).
 
-shortcut: per-sender URL patterns and the title/company/location layout are educated guesses
-until real sample emails are added to tests/fixtures; when a sender's layout isn't recognised
-we fall back to subject + first link instead of dropping the email.
+Card layouts are read from real emails (GulfTalent has sent none yet, so its entry is a guess); when a
+sender's layout isn't recognised we fall back to subject + first link instead of dropping the email.
 """
 import email
+import email.errors
 import email.header
 import imaplib
 import logging
@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from ..db import Db
 from ..models import Job, country_from_location, make_job
@@ -30,8 +30,8 @@ SENDERS = {
     "indeed.com": ("indeed", re.compile(r"cts\.indeed\.com/|indeed\.com/(rc/clk|viewjob|m/viewjob)")),
     "naukri.com": ("naukri", re.compile(r"naukri\.com/(jd/)?job-listings")),
     "glassdoor.com": ("glassdoor", re.compile(r"glassdoor\.[a-z.]+/partner/jobListing")),
-    "naukrigulf.com": ("naukrigulf", re.compile(r"naukrigulf\.com/.*(jid|job)")),  # unverified: no sample yet
-    "bayt.com": ("bayt", re.compile(r"bayt\.com/.*/jobs/")),  # unverified: no sample yet
+    "naukrigulf.com": ("naukrigulf", re.compile(r"naukrigulf\.com/.*-jid-\d+")),
+    "bayt.com": ("bayt", re.compile(r"bayt\.com/.*/jobs/[\w-]+-\d+")),
     "gulftalent.com": ("gulftalent", re.compile(r"gulftalent\.com/.*/jobs/")),  # unverified: no sample yet
 }
 # Anchors on Indeed's redirect host that are chrome, not jobs
@@ -78,6 +78,17 @@ class _Items(HTMLParser):
         (self._chunks if self._depth else self.items).append(text if self._depth else ("t", text))
 
 
+def _public(name: str, url: str) -> str:
+    """The public job page behind an alert link. The query can log the reader in (LinkedIn's otpToken, Bayt's
+    userToken, NaukriGulf's redirect), so it never reaches the DB or an alert you might forward. Indeed's and
+    Glassdoor's links identify the job in the query and are kept whole."""
+    if "ccs-tracking." in url:
+        for key in ("redirect", "rUrl"):
+            url = parse_qs(urlsplit(url).query).get(key, [url])[0]
+    u = urlsplit(url)
+    return url if name in ("indeed", "glassdoor") else f"{u.scheme}://{u.netloc}{u.path}"
+
+
 def _canonical(url: str) -> str:
     """Strip tracking params. Indeed's whole redirect URL is the identity; Glassdoor's id is in the query."""
     u = urlsplit(url)
@@ -103,7 +114,7 @@ def _glassdoor(url: str) -> tuple[str, timedelta | None]:
 
 
 def _naukri(url: str) -> tuple[datetime | None, str]:
-    """Naukri's job id starts with the posting date (DDMMYY) and the slug states the experience range:
+    """Naukri's (and NaukriGulf's) job id starts with the posting date (DDMMYY) and the slug states the experience:
     .../job-listings-ai-intern-crisil-bengaluru-0-to-1-years-081226504046 -> (8 Dec 2026, "Experience: 0 to 1 years").
     The day is taken at noon UTC, mid-way through an Indian working day."""
     path = urlsplit(url).path.rstrip("/")
@@ -117,8 +128,17 @@ def _naukri(url: str) -> tuple[datetime | None, str]:
     return when, f"Experience: {exp[1]} to {exp[2]} years" if exp else ""
 
 
-_AGO = re.compile(r"(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago")
+_AGO = re.compile(r"(\d+)\+?\s+(minute|hour|day|week|month|year)s?\s+ago")
 _DAYS = {"minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7, "month": 30, "year": 365}
+
+
+def _age(text: str) -> timedelta | None:
+    """'3 weeks ago', '30+ days ago', 'Yesterday' -> how long ago; None for any other text."""
+    t = text.strip().lower()
+    if t in ("today", "yesterday"):
+        return timedelta(days=t == "yesterday")
+    m = _AGO.search(t)
+    return timedelta(days=int(m[1]) * _DAYS[m[2]]) if m else None
 
 
 def linkedin_posted(client, url: str, now: datetime) -> datetime | None:
@@ -129,8 +149,8 @@ def linkedin_posted(client, url: str, now: datetime) -> datetime | None:
     r = client.get(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m[1]}")
     r.raise_for_status()
     a = re.search(r"posted-time-ago__text[^>]*>\s*([^<]+)", r.text)
-    t = _AGO.search(a[1].lower()) if a else None
-    return now - timedelta(days=int(t[1]) * _DAYS[t[2]]) if t else None
+    age = _age(a[1]) if a else None
+    return now - age if age is not None else None
 
 
 def _html_body(msg: Message) -> str:
@@ -162,6 +182,8 @@ def _extract(name: str, items: list[tuple], i: int) -> tuple[str, str, str] | No
     if not chunks:
         return None
     if name == "linkedin":  # card: title, "Company · Location", button
+        if chunks[0] == "Jobs similar to":
+            return None
         company, location = _split_company_location(chunks[1]) if len(chunks) > 1 else ("", "")
         return chunks[0], company, location
     if name == "glassdoor":  # card: [logo letter], company, [rating], title, location, ...
@@ -178,25 +200,41 @@ def _extract(name: str, items: list[tuple], i: int) -> tuple[str, str, str] | No
             return None
         after = _after(items, i)
         return chunks[0], after[0] if after else "", after[1] if len(after) > 1 else ""
+    if name == "bayt":  # card: title, company, city, •, country, "13 days ago", [•, Easy Apply]
+        c = [x for x in chunks if x != "•"]
+        return (c[0], c[1], ", ".join(c[2:4])) if len(c) >= 4 else None
+    if name == "naukrigulf":  # card: title, company, "0 - 1 Years", "Dubai - United Arab Emirates", ...
+        return (chunks[0], chunks[1], chunks[3]) if len(chunks) >= 4 else None
     return chunks[0], "", ""  # unverified senders: title only
 
 
 def _locate(name: str, location: str, href: str, subject: str) -> str:
-    """Make the location resolvable to a country: URL slug (Naukri), then the alert subject."""
-    if country_from_location(location) != "OTHER":
+    """Make the location resolvable to a country: URL slug (Naukri), then the alert subject, then the board's own
+    country. Bayt's and NaukriGulf's cards name the country, so theirs is final."""
+    if country_from_location(location) != "OTHER" or name in ("bayt", "naukrigulf"):
         return location
     slug = href.rsplit("/", 1)[-1].replace("-", " ")
     for hint in (slug, subject):
         c = country_from_location(hint)
         if c != "OTHER":
             return ", ".join(x for x in (location, "India" if c == "IN" else "United Arab Emirates") if x)
+    if urlsplit(href).netloc.endswith(("naukri.com", ".co.in")):  # India-only boards: "Remote", "Internship", a town
+        return ", ".join(x for x in (location, "India") if x)
     return location
+
+
+def _decode(header: str) -> str:
+    try:
+        return str(email.header.make_header(email.header.decode_header(header)))
+    except (email.errors.MessageError, LookupError, UnicodeError):  # broken encoding: raw text beats losing the email
+        return header
 
 
 def parse_message(msg: Message, message_id: str) -> list[Job]:
     """Never raises: on any failure returns the subject + first link as one job."""
-    subject = str(email.header.make_header(email.header.decode_header(msg.get("Subject", ""))))
+    subject = _decode(msg.get("Subject", ""))
     sender_name, addr = parseaddr(msg.get("From", ""))
+    sender_name = _decode(sender_name)
     domain = addr.rsplit("@", 1)[-1].lower()
     key = next((d for d in SENDERS if domain == d or domain.endswith("." + d)), None)
     if key is None:
@@ -217,23 +255,29 @@ def parse_message(msg: Message, message_id: str) -> list[Job]:
         for i, it in enumerate(p.items):
             if it[0] != "a" or not it[1].startswith("http"):
                 continue
-            first_link = first_link or it[1]
-            if not link_re.search(it[1]) or _canonical(it[1]) in seen:
+            url = _public(name, it[1])
+            first_link = first_link or url
+            if not link_re.search(url) or _canonical(url) in seen:
                 continue
             found = _extract(name, p.items, i)
             if not found:
                 continue
             title, company, location = found
-            seen.add(_canonical(it[1]))
-            link, job_posted, text = it[1], posted, subject
-            if name == "glassdoor":
-                link, age = _glassdoor(it[1])
-                job_posted = posted - age if posted and age is not None else posted
-            elif name == "naukri":
-                when, exp = _naukri(it[1])
+            seen.add(_canonical(url))
+            link, job_posted, text, age = url, posted, subject, None
+            if name == "linkedin":
+                link = url.replace("/comm/", "/", 1)  # /comm/ asks for a sign-in; the job id keeps the old form
+            elif name == "glassdoor":
+                link, age = _glassdoor(url)
+            elif name == "bayt":
+                age = next((a for c in it[2] if (a := _age(c)) is not None), None)
+            elif name in ("naukri", "naukrigulf"):
+                when, exp = _naukri(url)
                 job_posted, text = when or posted, f"{subject}. {exp}" if exp else subject
-            jobs.append(make_job(source, _canonical(it[1]), title, company or sender_name,
-                                 _locate(name, location, it[1], subject), link, text, job_posted))
+            if posted and age is not None:
+                job_posted = posted - age
+            jobs.append(make_job(source, _canonical(url), title, company or sender_name,
+                                 _locate(name, location, url, subject), link, text, job_posted))
     except Exception as e:
         log.warning("email parser %s failed: %s", name, e)
         jobs = []
