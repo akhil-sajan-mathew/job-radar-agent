@@ -2,7 +2,7 @@ import hashlib
 import html
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 from urllib.parse import quote_plus
 
@@ -91,6 +91,8 @@ class Job(BaseModel):
     fetched_at: datetime
     salary: str | None = None
     remote: bool | None = None
+    closes: date | None = None  # last day to apply, on boards that state it
+    apply_email: str | None = None  # where to send the resume, on boards without an apply form
     match: Match | None = None  # set by the scorer
     flags: list[str] = []  # posting-guard findings, shown in the alert
 
@@ -112,6 +114,8 @@ def make_job(
     posted_at: datetime | None,
     salary: str | None = None,
     remote: bool | None = None,
+    closes: date | None = None,
+    apply_email: str | None = None,
 ) -> Job:
     key = f"{source}:{source_id}" if source_id else f"{company}|{title}|{location}".lower()
     text, flags = clean(description)
@@ -128,5 +132,7 @@ def make_job(
         fetched_at=datetime.now(timezone.utc),
         salary=salary,
         remote=remote,
+        closes=closes,
+        apply_email=apply_email,
         flags=flags,
     )

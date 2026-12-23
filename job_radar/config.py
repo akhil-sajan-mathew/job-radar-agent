@@ -81,6 +81,8 @@ class Portals(BaseModel):
     emirates: bool = False
     ibm: bool = False
     amazon: bool = False
+    infopark: bool = False
+    technopark: bool = False
 
 
 class WorkdaySite(BaseModel):

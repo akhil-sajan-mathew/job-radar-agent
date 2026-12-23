@@ -25,15 +25,16 @@ Apply: https://boards.greenhouse.io/acme/jobs/123
 ```
 
 1. **Collect.** Company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable), big-company career sites
-   (Amazon, Microsoft, Qualcomm, NVIDIA, JPMorgan, Oracle, Optum, Genpact, IBM, Emirates and more), the JSearch API,
-   and job-alert emails from LinkedIn, Indeed, Naukri, Glassdoor, Bayt and NaukriGulf (read-only IMAP). Sources are
-   fetched at the same time. Job boards aren't scraped, with one exception: LinkedIn's emails don't say how old a job
-   is, so its public job page is read for the date (at most 40 a run).
+   (Amazon, Microsoft, Qualcomm, NVIDIA, JPMorgan, Oracle, Optum, Genpact, IBM, Emirates and more), Kerala's IT parks
+   (Infopark, Technopark), the JSearch API, and job-alert emails from LinkedIn, Indeed, Naukri, Glassdoor, Bayt and
+   NaukriGulf (read-only IMAP). Sources are fetched at the same time. Job boards aren't scraped, with two exceptions:
+   LinkedIn's emails don't say how old a job is, so its public job page is read for the date (at most 40 a run), and
+   Infopark's public job list has no feed, so its pages are read.
 2. **Dedupe.** Exact matches by job id, plus reposts: the same company and title written differently
    ("3Wheels.Ai" / "3Wheels AI", "(Fresher)", "Remote Work").
 3. **Rule filter.** Drops senior titles (unless they also say intern, junior or graduate), other countries, old
-   postings, postings asking for more years than you have, blocked companies, and fake internships (paid courses,
-   certificate mills, training fees).
+   postings (over 2 days, or 30 on boards that state a closing date), postings asking for more years than you have,
+   blocked companies, and fake internships (paid courses, certificate mills, training fees).
 4. **Score.** Gemini rates each remaining job 0-100 against `resume.md` and lists the posting's hard requirements.
 5. **Gate.** Whatever the score, a job is dropped if the model says it isn't fresher-friendly or needs too many years.
    A requirement the resume doesn't meet drops it too, except a single one in a strong match (80+): that is sent with
@@ -53,7 +54,7 @@ python -m job_radar.main --dry-run
 
 `--dry-run` prints the alerts instead of sending them and doesn't record jobs as seen. To try a single source, add
 `--source lever` (or `ashby`, `email`, `ibm`, `emirates`, `amazon`, `workday`, `eightfold`, `oracle`,
-`talentbrew`, `phenom`, `jsearch`). JSearch uses real quota even in a dry run.
+`talentbrew`, `phenom`, `infopark`, `technopark`, `jsearch`). JSearch uses real quota even in a dry run.
 
 Then:
 
@@ -133,7 +134,7 @@ because the token expired, it tells you on Telegram. To undo, call `deleteWebhoo
 | `scoring` | Gemini model, `notify_threshold` (65), `title_only_max_score` (70), daily request budget |
 | `cover` | When cover notes are written (`min_score` 80, `max_per_run` 3) |
 | `companies` | Job board names per platform, e.g. `greenhouse: [celonis, agoda]` |
-| `portals` | Emirates, IBM and Amazon career sites on or off |
+| `portals` | Emirates, IBM and Amazon career sites, and the Infopark and Technopark job boards, on or off |
 | `workday` | Workday career sites known to answer, with an optional country, e.g. Genpact in India, DXC in the UAE |
 | `eightfold`, `oracle`, `talentbrew`, `phenom` | Big-company career sites by platform (company, site URL, plus `domain` or `site`) |
 | `jsearch` | Up to 3 queries, blocked publishers, monthly budget |
@@ -159,6 +160,7 @@ UAE/India tech or entry-level jobs. Each board is one request per run.
 | TalentBrew (Optum / UnitedHealth Group) | Direct link, full description and date from the job page | Undocumented. The list has no dates, so each new posting's page is fetched (8 per run) |
 | Workday (Genpact, DXC) | Direct link, offices in the configured country, full description when the site allows | Postings from the last 3 days. The site rate-limits description requests; refused ones go out title-only |
 | Phenom (ADNOC) | Direct link, full description | Undocumented widget API. UAE and India, last 3 days, 8 descriptions per run. Titles marked for UAE Nationals are filtered out |
+| Infopark, Technopark (IT parks in Kochi and Trivandrum) | Full description, application email, closing date | Mostly small companies that rarely post elsewhere. Open jobs up to 30 days old count as new, and each is alerted at most once. The boards cover every trade, so the title must contain an `include_keywords` or `target_roles` word. 20 descriptions per park per run |
 | JSearch | Jobs from Google Jobs | Runs about twice a day to fit 200 requests/month. Paywalled publishers are skipped |
 | Alert emails | Title, company, link | Read-only: nothing is deleted or marked as read. Scored on the title only |
 | Page watcher | "Page changed" alerts | For career pages with no API |
@@ -172,8 +174,8 @@ page, because these emails' links can log the reader in.
 
 These come from problems found in real alerts:
 
-- **Experience:** "3+ years", "4-6 years" and similar wording is caught before scoring. The model then checks again,
-  with the full posting.
+- **Experience:** "3+ years", "4-6 years" and similar wording is caught before scoring, while "up to 2 years" and
+  "0-3+ years" stay in. The model then checks again, with the full posting.
 - **Must-haves:** the model lists hard requirements (years, degree, certification, language, residency). An unmet one
   drops the job, or is named in the alert when it is the only one and the job scores 80 or more.
 - **Fake internships:** a posting is dropped when it shows two or more of these signs: a Google Form apply link, a

@@ -4,8 +4,10 @@ from datetime import datetime, timedelta, timezone
 from .config import Config
 from .models import Job, Match
 
-# "3+ years", "5-7 years", "minimum 4 yrs", "0 to 2 years": capture the lower bound
-_YEARS = re.compile(r"(\d{1,2})\s*(?:\+|(?:-|–|to)\s*\d{1,2})?\s*(?:years?|yrs?)\b", re.I)
+# "3+ years", "5-7 years", "minimum 4 yrs", "0 to 2 years", "0 – 3+years", "0.6 - 1 years": capture the lower bound.
+# "up to 3 years" has none
+_YEARS = re.compile(r"(?<!\d)(?<!\d\.)(?<!up to )(?<!upto )(\d{1,2})(?:\.\d+)?"
+                    r"\s*(?:\+|plus|(?:-|–|to)\s*\d{1,2}(?:\.\d+)?\s*\+?)?\s*(?:years?|yrs?)\b", re.I)
 _PREFERRED = re.compile(r"\s*(?:of\s+\w+\s+)?(?:experience\s+)?(?:is\s+)?(?:preferred|a plus|desirable)", re.I)
 
 
@@ -17,6 +19,8 @@ _FRESHER = re.compile(
 # These also excuse a seniority word in the title: "AI Architecture Intern", "AI Engineer - Junior to Principal Level"
 _ENTRY = re.compile(r"\b(?:graduates?|intern(?:s|ships?)?|trainees?|freshers?|junior|jr|entry[- ]?level)\b", re.I)
 REPOST_DAYS = 7
+OPEN_DAYS = 30  # a posting that states its closing date may be this old: it is still open
+PARKS = {"infopark", "technopark"}  # boards for every trade, so the title itself must name a wanted role
 # Training institutes posing as employers: the candidate pays them
 _FEE = re.compile(r"\b(registration|training|course|enrol?ment|joining|security|program(?:me)?)\s+(fee|fees|charges?)\b"
                   r"|\bfee of\s*(rs\.?|inr|₹)", re.I)
@@ -28,7 +32,7 @@ _MILL = [re.compile(p, re.I) for p in (
     r"|letter of recommendation[\s\S]{0,300}completion certificate",
     r"working professionals[^.]{0,80}career switchers",
 )]
-_SUFFIX = re.compile(r"\b(inc|llc|ltd|limited|pvt|private|corp|fzco|fze|fz-llc|llp)\b")
+_SUFFIX = re.compile(r"\(p\)|\b(inc|llc|ltd|limited|pvt|private|corp|fzco|fze|fz-llc|llp)\b")
 # Words that pad a repost's title without changing the job ("(Fresher)", "Remote Work", "Navi Mumbai (India)")
 _NOISE = re.compile(r"\b(remote|work|from|home|wfh|fresher|freshers|opening|for|hiring|urgent|immediate|joiners?|jobs"
                     r"|india|uae|dubai|bangalore|bengaluru|mumbai|navi|pune|hyderabad|chennai|kochi)\b")
@@ -80,13 +84,18 @@ def min_years_required(text: str) -> int | None:
     return min(mins) if mins else None
 
 
+def _has_keyword(text: str, cfg: Config) -> bool:
+    wanted = cfg.filters.include_keywords + cfg.profile.target_roles
+    return any(re.search(r"\b" + re.escape(k.lower()) + r"s?\b", text) for k in wanted)  # whole words
+
+
 def _words(title: str) -> str:
     return title.lower().replace("_", " ")  # "Software Engineer_Full_Stack": \b sees no word end at an underscore
 
 
 def listing_reject(job: Job, cfg: Config, now: datetime | None = None) -> str | None:
-    """The checks a search result already answers (title, company, age), so that sources with a description
-    budget don't spend it on jobs that are dropped anyway."""
+    """The checks a search result already answers (title, company, age, any experience it states), so that sources
+    with a description budget don't spend it on jobs that are dropped anyway."""
     title = _words(job.title)
     if any(k.lower() in title for k in cfg.filters.exclude_keywords) or (
             any(k.lower() in title for k in cfg.filters.seniority_keywords) and not _ENTRY.search(title)):
@@ -94,8 +103,16 @@ def listing_reject(job: Job, cfg: Config, now: datetime | None = None) -> str | 
     if company_key(job.company) in {company_key(c) for c in cfg.filters.exclude_companies}:
         return "excluded company"
     now = now or datetime.now(timezone.utc)
-    if job.posted_at and now - job.posted_at > timedelta(days=cfg.filters.max_job_age_days):
+    if job.closes and job.closes < now.date():
+        return "closed"
+    max_age = OPEN_DAYS if job.closes else cfg.filters.max_job_age_days
+    if job.posted_at and now - job.posted_at > timedelta(days=max_age):
         return "too old"
+    years = min_years_required(job.description)
+    if years is not None and years > cfg.profile.experience_max_years:
+        return f"requires {years}+ years"
+    if job.source in PARKS and not _has_keyword(title, cfg):
+        return "no include keyword in title"
     return None
 
 
@@ -110,25 +127,20 @@ def reject_reason(job: Job, cfg: Config, now: datetime | None = None) -> str | N
         return "looks like a paid course or certificate internship"
     if job.country == "OTHER":
         return "country not AE/IN"
-    years = min_years_required(job.description)
-    if years is not None and years > cfg.profile.experience_max_years:
-        return f"requires {years}+ years"
-    haystack = f"{title} {job.description.lower()}"
-    wanted = cfg.filters.include_keywords + cfg.profile.target_roles
-    if not any(re.search(r"\b" + re.escape(k.lower()) + r"s?\b", haystack) for k in wanted):  # whole words
+    if not _has_keyword(f"{title} {job.description.lower()}", cfg):
         return "no include keyword"
     # No description to check the experience in. An email's text is its subject, which can quote another job;
     # a feed's own label ("Entry Level", IBM) or a range that starts at 0 (Naukri) counts.
     signal = title if job.source.startswith("email:") else f"{title} {job.description}"
     if (cfg.filters.email_requires_fresher_title and job.title_only and job.source != "pagewatch"
-            and years != 0 and not _FRESHER.search(signal)):
+            and min_years_required(job.description) != 0 and not _FRESHER.search(signal)):
         return "title-only job without fresher signal in title"
     return None
 
 
-# company-owned links
+# company-owned links, or the employer's own posting on its park's board
 DIRECT = {"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "emirates", "ibm", "workday",
-          "amazon", "eightfold", "oracle", "talentbrew", "phenom"}
+          "amazon", "eightfold", "oracle", "talentbrew", "phenom"} | PARKS
 
 
 def fuzzy_duplicates(jobs: list[Job], known: list[tuple[str, str, str]],

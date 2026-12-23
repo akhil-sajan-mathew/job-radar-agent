@@ -22,11 +22,16 @@ def ago(dt: datetime | None, now: datetime) -> str:
     return f"Posted {h}h ago" if h < 48 else f"Posted {h // 24}d ago"
 
 
+def closes(job: Job) -> str:
+    return f" · closes {job.closes.day} {job.closes:%b}" if job.closes else ""
+
+
 def format_job(job: Job, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     m = job.match
     head = f"{FLAG[job.country]} {m.score}/100 · {job.title}" if m else f"{FLAG[job.country]} {job.title}"
-    lines = [head, f"{job.company} · {job.location}", f"{ago(job.posted_at, now)} · via {job.source.capitalize()}"]
+    lines = [head, f"{job.company} · {job.location}",
+             f"{ago(job.posted_at, now)}{closes(job)} · via {job.source.capitalize()}"]
     if m and job.title_only:  # the model can't vouch for anything
         lines.append("📧 Title only: experience and requirements unchecked, open the posting first")
     elif m:
@@ -41,6 +46,8 @@ def format_job(job: Job, now: datetime | None = None) -> str:
         lines.append("⚠️ Posting contains hidden or instruction-like text: treat its score with caution")
     if job.url.startswith("https://www.google.com/search"):  # JSearch had no usable apply link
         lines.append(f"No direct link found, search for it: {job.url}")
+    elif job.apply_email:
+        lines += [f"Apply by email: {job.apply_email}", f"Posting: {job.url}"]
     else:
         lines.append(f"Apply: {job.url}")
         if job.source not in DIRECT:  # aggregator or email link: other places it's posted. Google, not LinkedIn:
@@ -100,7 +107,8 @@ class Notifier:
         listed, lines, size = [], [], 0
         for j in rest:  # Telegram caps a message at 4096 chars; the rest waits for the next run
             score = f"{j.match.score}/100 · " if j.match else ""
-            line = f"{FLAG[j.country]} {score}{j.title} · {j.company} · {j.location} · #{j.id[:6]}{NL}{j.url}"
+            line = (f"{FLAG[j.country]} {score}{j.title} · {j.company} · {j.location}{closes(j)} · #{j.id[:6]}"
+                    f"{NL}{j.url}")
             if size + len(line) > SUMMARY_CHARS:
                 break
             listed.append(j)

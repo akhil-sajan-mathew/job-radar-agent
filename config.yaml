@@ -23,7 +23,8 @@ filters:
   seniority_keywords: ["senior", "sr.", "sr ", "lead", "principal", "staff", "manager", "mgr", "architect", "head of",
                        "director", "vice president", "chief"]
   exclude_companies: ["We-intern"]     # training institutes that charge candidates; case, spaces, Pvt/Ltd ignored
-  max_job_age_days: 2               # LinkedIn/Naukri alert jobs use the listing's own date, not the email's
+  max_job_age_days: 2               # LinkedIn/Naukri alert jobs use the listing's own date, not the email's. Jobs that
+                                    # state a closing date (Infopark, Technopark) may be 30 days old: they're still open
   email_requires_fresher_title: true   # jobs with no real description (alert emails, refused Workday pages) need
                                        # graduate/intern/junior/etc. in the title, or a stated "0 to N years"
 
@@ -108,6 +109,8 @@ portals:
   emirates: true                 # emiratesgroupcareers.com (Avature behind a custom site)
   ibm: true                      # careers.ibm.com search API, UAE + India. Undocumented: may break
   amazon: true                   # amazon.jobs feed, UAE + India, tech job families only. Undocumented: may break
+  infopark: true                 # infopark.in, all jobs in Kochi, Thrissur and Cherthala. Read from its web page: may break
+  technopark: true               # technopark.in, all jobs in Trivandrum. Undocumented feed: may break
 
 # Pages to watch for changes ("page changed, check it"). Sites that block non-browser clients count as a failing
 # source: tcs.com answers 403 (tested 2026-11-28), so it was removed. For TCS use the Naukri/LinkedIn alerts.

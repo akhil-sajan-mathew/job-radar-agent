@@ -26,6 +26,7 @@ from .sources.jsearch import JSearch
 from .sources.lever import Lever
 from .sources.oracle import OracleHCM
 from .sources.page_watch import PageWatcher
+from .sources.parks import Infopark, Technopark
 from .sources.phenom import Phenom
 from .sources.smartrecruiters import SmartRecruiters
 from .sources.talentbrew import TalentBrew
@@ -54,6 +55,10 @@ def build_sources(cfg: Config, env, client, db: Db, warn, only: str | None = Non
         sources.append(IBM(client))
     if cfg.portals.amazon:
         sources.append(Amazon(client))
+    if cfg.portals.infopark:
+        sources.append(Infopark(client, db, unwanted))
+    if cfg.portals.technopark:
+        sources.append(Technopark(client, db, unwanted))
     if cfg.workday:
         sources.append(Workday(cfg.workday, client, db, unwanted))
     if cfg.eightfold:
