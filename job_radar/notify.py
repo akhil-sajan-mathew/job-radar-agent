@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -13,6 +14,10 @@ FLAG = {"AE": "🇦🇪", "IN": "🇮🇳", "OTHER": "🌍"}
 MAX_INDIVIDUAL = 10
 SUMMARY_CHARS = 3500
 NL = chr(10)  # f-strings can't hold a backslash before Python 3.12
+# "Stipend: Unpaid", "an unpaid internship"; not "unpaid leave" or "paid or unpaid internships count"
+_UNPAID = re.compile(r"(?<!paid or )(?<!paid and )(?<!paid/)\bunpaid (?:[\w-]+ ){0,2}(?:intern|position|role)"
+                     r"|\b(?:stipend|internship|type|salary|compensation|position|role)"
+                     r" ?(?:is|[:(–-])? ?(?:unpaid|nil)\b|\bno stipend\b", re.I)
 
 
 def ago(dt: datetime | None, now: datetime) -> str:
@@ -26,11 +31,15 @@ def closes(job: Job) -> str:
     return f" · closes {job.closes.day} {job.closes:%b}" if job.closes else ""
 
 
+def headline(job: Job) -> str:
+    score = f"{job.match.score}/100 · " if job.match else ""
+    return f"{FLAG[job.country]} {score}{job.title}{' · ⚠️ Unpaid' if _UNPAID.search(job.description) else ''}"
+
+
 def format_job(job: Job, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     m = job.match
-    head = f"{FLAG[job.country]} {m.score}/100 · {job.title}" if m else f"{FLAG[job.country]} {job.title}"
-    lines = [head, f"{job.company} · {job.location}",
+    lines = [headline(job), f"{job.company} · {job.location}",
              f"{ago(job.posted_at, now)}{closes(job)} · via {job.source.capitalize()}"]
     if m and job.title_only:  # the model can't vouch for anything
         lines.append("📧 Title only: experience and requirements unchecked, open the posting first")
@@ -106,9 +115,7 @@ class Notifier:
         rest = jobs[MAX_INDIVIDUAL:]
         listed, lines, size = [], [], 0
         for j in rest:  # Telegram caps a message at 4096 chars; the rest waits for the next run
-            score = f"{j.match.score}/100 · " if j.match else ""
-            line = (f"{FLAG[j.country]} {score}{j.title} · {j.company} · {j.location}{closes(j)} · #{j.id[:6]}"
-                    f"{NL}{j.url}")
+            line = f"{headline(j)} · {j.company} · {j.location}{closes(j)} · #{j.id[:6]}{NL}{j.url}"
             if size + len(line) > SUMMARY_CHARS:
                 break
             listed.append(j)

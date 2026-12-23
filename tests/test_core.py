@@ -85,6 +85,17 @@ def test_format_and_rank():
     assert "🇦🇪 Software Engineer" in text and "Posted 2h ago · via Greenhouse" in text and "Apply: http://a" in text
 
 
+@pytest.mark.parametrize("text,unpaid", [
+    ("Duration: 3 Months Stipend: Unpaid Key Responsibilities", True), ("Internship Type: Unpaid Internship.", True),
+    ("This is an unpaid internship for 3 months", True), ("This internship is unpaid", True), ("Stipend : Nil", True),
+    ("There is no stipend", True), ("Stipend: 10,000 a month", False), ("20 days of unpaid leave", False),
+    ("Paid or unpaid internships count as experience", False), ("Compensation, unpaid leave and visa", False),
+])
+def test_unpaid_is_marked_after_the_title(text, unpaid):
+    first = format_job(job(description=text)).splitlines()[0]
+    assert first == "🇦🇪 Software Engineer" + " · ⚠️ Unpaid" * unpaid
+
+
 def test_config_validation(tmp_path):
     bad = tmp_path / "c.yaml"
     bad.write_text("profile: {}")
@@ -116,7 +127,8 @@ def test_summary_stays_under_telegram_limit_and_only_marks_listed():
     import respx
 
     from job_radar.notify import SUMMARY_CHARS, Notifier
-    jobs = [job(source_id=str(i), title=f"Engineer {i}", url="http://x/" + "a" * 300) for i in range(60)]
+    jobs = [job(source_id=str(i), title=f"Engineer {i}", url="http://x/" + "a" * 300, description="Stipend: Unpaid")
+            for i in range(60)]
     with respx.mock:
         route = respx.post("https://api.telegram.org/botT/sendMessage").respond(json={"ok": True})
         sent = Notifier("T", "C", httpx.Client()).notify_jobs(jobs)
@@ -124,6 +136,7 @@ def test_summary_stays_under_telegram_limit_and_only_marks_listed():
     assert all(len(t) <= 4096 for t in texts)
     assert len(sent) == 10 + len(texts[-1].split("\n\n")) - 1 < 60  # individually sent + those listed; rest retried
     assert "rest next run" in texts[-1] and SUMMARY_CHARS < 4096
+    assert " · ⚠️ Unpaid · Acme" in texts[-1]  # the short list carries the mark too
 
 
 def test_email_jobs_need_fresher_title_and_intern_is_a_word(cfg):

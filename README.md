@@ -181,6 +181,8 @@ These come from problems found in real alerts:
 - **Fake internships:** a posting is dropped when it shows two or more of these signs: a Google Form apply link, a
   "performance-based stipend up to ...", a completion certificate plus a letter of recommendation, or "working
   professionals and career switchers can apply". Training fees and `exclude_companies` are dropped as well.
+- **Unpaid internships:** these stay in, with "⚠️ Unpaid" after the title when the posting says so. No mark doesn't
+  mean it is paid: many postings don't mention pay.
 - **Title-only jobs:** alert-email jobs are capped at 70 and labelled, so you know to read the posting first.
 - **Links:** company-board alerts link straight to the posting. Email and aggregator alerts also get "Other
   listings", a Google search for the exact company and title.
